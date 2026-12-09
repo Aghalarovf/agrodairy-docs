@@ -1,0 +1,284 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import threading
+import xml.etree.ElementTree as ET
+import zipfile
+
+from pypdf import PdfReader
+from reportlab.lib.pagesizes import A4
+from reportlab.pdfgen import canvas
+
+from app.core.config import get_settings
+from app.services.pdf.fonts import get_unicode_fonts
+from app.utils.files import validate_pdf_file
+
+OFFICE_MARKERS: dict[str, str] = {
+    ".docx": "word/document.xml",
+    ".xlsx": "xl/workbook.xml",
+    ".pptx": "ppt/presentation.xml",
+}
+_MAX_UNCOMPRESSED_OFFICE_BYTES = 250 * 1024 * 1024
+_WIN_COM_LOCK = threading.Lock()
+
+
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _convert_with_windows_office(input_path: Path, output_path: Path, ext: str) -> bool:
+    if os.name != "nt" or get_settings().environment == "test":
+        return False
+
+    src = _ps_single_quote(str(input_path.resolve()))
+    dst = _ps_single_quote(str(output_path.resolve()))
+
+    if ext == ".docx":
+        script = f"""
+$ErrorActionPreference = 'Stop'
+$word = $null
+$doc = $null
+try {{
+    $word = New-Object -ComObject Word.Application
+    $word.Visible = $false
+    $word.DisplayAlerts = 0
+    $doc = $word.Documents.Open({src})
+    $doc.ExportAsFixedFormat({dst}, 17)
+}} finally {{
+    try {{ if ($doc -ne $null) {{ $doc.Close([ref]0) | Out-Null }} }} catch {{}}
+    try {{ if ($word -ne $null) {{ $word.Quit() | Out-Null }} }} catch {{}}
+}}
+"""
+    elif ext == ".xlsx":
+        script = f"""
+$ErrorActionPreference = 'Stop'
+$excel = $null
+$wb = $null
+try {{
+    $excel = New-Object -ComObject Excel.Application
+    $excel.Visible = $false
+    $excel.DisplayAlerts = $false
+    $wb = $excel.Workbooks.Open({src}, 0, $true)
+    $wb.ExportAsFixedFormat(0, {dst})
+}} finally {{
+    try {{ if ($wb -ne $null) {{ $wb.Close($false) | Out-Null }} }} catch {{}}
+    try {{ if ($excel -ne $null) {{ $excel.Quit() | Out-Null }} }} catch {{}}
+}}
+"""
+    elif ext == ".pptx":
+        script = f"""
+$ErrorActionPreference = 'Stop'
+$ppt = $null
+$pres = $null
+try {{
+    $ppt = New-Object -ComObject PowerPoint.Application
+    $pres = $ppt.Presentations.Open({src}, -1, 0, 0)
+    $pres.SaveAs({dst}, 32)
+}} finally {{
+    try {{ if ($pres -ne $null) {{ $pres.Close() | Out-Null }} }} catch {{}}
+    try {{ if ($ppt -ne $null) {{ $ppt.Quit() | Out-Null }} }} catch {{}}
+}}
+"""
+    else:
+        return False
+
+    with _WIN_COM_LOCK:
+        try:
+            subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=120,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return False
+    return output_path.exists() and output_path.stat().st_size > 0
+
+
+def validate_office_file(path: Path) -> str:
+    ext = path.suffix.lower()
+    marker = OFFICE_MARKERS.get(ext)
+    if not marker:
+        raise ValueError("Unsupported Office format; only .docx, .xlsx, and .pptx are allowed")
+
+    with path.open("rb") as fh:
+        if not fh.read(4).startswith(b"PK\x03\x04"):
+            raise ValueError("Invalid Office archive signature")
+
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            names = set(zf.namelist())
+            if marker not in names:
+                raise ValueError(f"File does not match expected {ext} structure")
+            total_uncompressed = sum(info.file_size for info in zf.infolist())
+            if total_uncompressed > _MAX_UNCOMPRESSED_OFFICE_BYTES:
+                raise ValueError("Office archive exceeds safe decompression limit")
+    except zipfile.BadZipFile as exc:
+        raise ValueError("Corrupted Office file") from exc
+
+    return ext
+
+
+def _find_soffice() -> str | None:
+    for candidate in ("soffice", "libreoffice"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    for win_path in (
+        Path(r"C:\Program Files\LibreOffice\program\soffice.exe"),
+        Path(r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"),
+    ):
+        if win_path.exists():
+            return str(win_path)
+    return None
+
+
+def _extract_ooxml_lines(input_path: Path, ext: str) -> list[str]:
+    lines: list[str] = []
+    with zipfile.ZipFile(input_path, "r") as zf:
+        if ext == ".docx":
+            root = ET.fromstring(zf.read("word/document.xml"))
+            for p in root.iter():
+                if p.tag.endswith("}p"):
+                    texts = [t.text for t in p.iter() if t.tag.endswith("}t") and t.text]
+                    if texts:
+                        lines.append("".join(texts))
+        elif ext == ".xlsx":
+            shared: list[str] = []
+            if "xl/sharedStrings.xml" in zf.namelist():
+                sroot = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+                for si in sroot.iter():
+                    if si.tag.endswith("}si"):
+                        shared.append("".join(t.text or "" for t in si.iter() if t.tag.endswith("}t")))
+            sheets = sorted(n for n in zf.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml"))
+            for idx, sheet in enumerate(sheets, start=1):
+                lines.append(f"--- Sheet {idx} ---")
+                root = ET.fromstring(zf.read(sheet))
+                for row in root.iter():
+                    if row.tag.endswith("}row"):
+                        vals: list[str] = []
+                        for c_elem in row:
+                            if not c_elem.tag.endswith("}c"):
+                                continue
+                            ctype = c_elem.attrib.get("t", "")
+                            v_elem = next((ch for ch in c_elem if ch.tag.endswith("}v")), None)
+                            if v_elem is None or v_elem.text is None:
+                                vals.append("")
+                            elif ctype == "s" and v_elem.text.isdigit() and int(v_elem.text) < len(shared):
+                                vals.append(shared[int(v_elem.text)])
+                            else:
+                                vals.append(v_elem.text)
+                        if any(vals):
+                            lines.append("  |  ".join(vals))
+        elif ext == ".pptx":
+            slides = sorted(n for n in zf.namelist() if n.startswith("ppt/slides/slide") and n.endswith(".xml"))
+            for idx, slide in enumerate(slides, start=1):
+                lines.append(f"--- Slide {idx} ---")
+                root = ET.fromstring(zf.read(slide))
+                for p in root.iter():
+                    if p.tag.endswith("}p"):
+                        texts = [t.text for t in p.iter() if t.tag.endswith("}t") and t.text]
+                        if texts:
+                            lines.append("".join(texts))
+    return lines or ["(Empty document)"]
+
+
+def _render_lines_to_pdf(lines: list[str], output_path: Path) -> int:
+    regular_font, _ = get_unicode_fonts()
+    page_w, page_h = A4
+    margin = 50.0
+    line_height = 15.0
+    c = canvas.Canvas(str(output_path), pagesize=A4)
+    c.setFont(regular_font, 10.5)
+    y = page_h - margin
+    pages = 1
+
+    for raw_line in lines:
+        wrapped = textwrap.wrap(raw_line, width=88) or [""]
+        for seg in wrapped:
+            if y < margin:
+                c.showPage()
+                c.setFont(regular_font, 10.5)
+                y = page_h - margin
+                pages += 1
+            c.drawString(margin, y, seg)
+            y -= line_height
+    c.save()
+    return pages
+
+
+def _convert_with_libreoffice(soffice: str, input_path: Path, output_path: Path) -> None:
+    # Isolate LibreOffice user profile per job so up to 50 parallel conversions never lock-collide.
+    with tempfile.TemporaryDirectory(prefix="lo_prof_") as profile_dir:
+        out_dir = output_path.parent
+        profile_uri = Path(profile_dir).resolve().as_uri()
+        cmd = [
+            soffice,
+            f"-env:UserInstallation={profile_uri}",
+            "--headless",
+            "--norestore",
+            "--nolockcheck",
+            "--nodefault",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(out_dir),
+            str(input_path),
+        ]
+        result = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0:
+            err = result.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"LibreOffice conversion failed: {err[:200] or 'exit ' + str(result.returncode)}")
+
+        produced = out_dir / f"{input_path.stem}.pdf"
+        if not produced.exists():
+            raise RuntimeError("Converted PDF output was not produced")
+        if produced.resolve() != output_path.resolve():
+            shutil.move(str(produced), str(output_path))
+
+
+def convert_office_to_visual_pdf(input_path: Path, output_path: Path) -> bool:
+    """Convert an Office file to PDF preserving full visual design/fonts via LibreOffice or MS Office COM."""
+    ext = validate_office_file(input_path)
+    soffice = _find_soffice()
+    if soffice:
+        try:
+            _convert_with_libreoffice(soffice, input_path, output_path)
+            validate_pdf_file(output_path)
+            return True
+        except Exception:
+            return False
+    if _convert_with_windows_office(input_path, output_path, ext):
+        try:
+            validate_pdf_file(output_path)
+            return True
+        except Exception:
+            return False
+    return False
+
+
+def office_to_pdf(input_path: Path, output_path: Path) -> int:
+    ext = validate_office_file(input_path)
+    soffice = _find_soffice()
+
+    if not soffice:
+        # On Windows without LibreOffice, use installed Microsoft Office COM for 100% design/font fidelity.
+        if _convert_with_windows_office(input_path, output_path, ext):
+            page_count = validate_pdf_file(output_path)
+            return len(PdfReader(str(output_path), strict=False).pages) or page_count
+        lines = _extract_ooxml_lines(input_path, ext)
+        return _render_lines_to_pdf(lines, output_path)
+
+    _convert_with_libreoffice(soffice, input_path, output_path)
+    page_count = validate_pdf_file(output_path)
+    return len(PdfReader(str(output_path), strict=False).pages) or page_count

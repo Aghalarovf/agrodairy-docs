@@ -24,20 +24,34 @@ def _use_memory_rl() -> bool:
     return get_settings().queue_backend == "local"
 
 
+def _check_mem_login_rl(norm: str, max_attempts: int) -> tuple[bool, int]:
+    now = time.monotonic()
+    with _mem_lock:
+        entry = _mem_attempts.get(norm)
+        if not entry or entry[1] <= now:
+            _mem_attempts.pop(norm, None)
+            return True, 0
+        count, expires_at = entry
+        if count >= max_attempts:
+            return False, max(1, int(expires_at - now))
+        return True, 0
+
+
+def _record_mem_login_failure(norm: str, window_seconds: int) -> None:
+    now = time.monotonic()
+    with _mem_lock:
+        entry = _mem_attempts.get(norm)
+        if not entry or entry[1] <= now:
+            _mem_attempts[norm] = (1, now + window_seconds)
+        else:
+            _mem_attempts[norm] = (entry[0] + 1, entry[1])
+
+
 def check_login_rate_limit(identifier: str) -> tuple[bool, int]:
     runtime = get_runtime_settings()
     norm = identifier.lower()
     if _use_memory_rl():
-        now = time.monotonic()
-        with _mem_lock:
-            entry = _mem_attempts.get(norm)
-            if not entry or entry[1] <= now:
-                _mem_attempts.pop(norm, None)
-                return True, 0
-            count, expires_at = entry
-            if count >= runtime.login_rate_limit_attempts:
-                return False, max(1, int(expires_at - now))
-            return True, 0
+        return _check_mem_login_rl(norm, runtime.login_rate_limit_attempts)
 
     key = f"rl:login:{norm}"
     try:
@@ -48,20 +62,15 @@ def check_login_rate_limit(identifier: str) -> tuple[bool, int]:
             return False, ttl
         return True, 0
     except Exception:
-        return True, 0
+        # F-08: Fall back to local in-memory limiter instead of failing open on Valkey error.
+        return _check_mem_login_rl(norm, runtime.login_rate_limit_attempts)
 
 
 def record_login_failure(identifier: str) -> None:
     runtime = get_runtime_settings()
     norm = identifier.lower()
     if _use_memory_rl():
-        now = time.monotonic()
-        with _mem_lock:
-            entry = _mem_attempts.get(norm)
-            if not entry or entry[1] <= now:
-                _mem_attempts[norm] = (1, now + runtime.login_rate_limit_window_seconds)
-            else:
-                _mem_attempts[norm] = (entry[0] + 1, entry[1])
+        _record_mem_login_failure(norm, runtime.login_rate_limit_window_seconds)
         return
 
     key = f"rl:login:{norm}"
@@ -72,7 +81,7 @@ def record_login_failure(identifier: str) -> None:
         pipe.expire(key, runtime.login_rate_limit_window_seconds)
         pipe.execute()
     except Exception:
-        pass
+        _record_mem_login_failure(norm, runtime.login_rate_limit_window_seconds)
 
 
 def reset_login_failures(identifier: str) -> None:

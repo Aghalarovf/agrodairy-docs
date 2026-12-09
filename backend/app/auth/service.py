@@ -39,13 +39,15 @@ def authenticate_user(db: Session, username: str, password: str) -> User | None:
                     )
                     db.add(user)
                 else:
+                    # C1 / F-01: Never bind an AD login to an existing LOCAL account (prevents admin takeover).
+                    if user.auth_source != AuthSource.AD:
+                        return None
                     if not user.is_active:
                         return None
-                    if user.auth_source == AuthSource.AD:
-                        user.full_name = ad_identity.full_name
-                        user.email = ad_identity.email
-                        if settings.ad_admin_group_dn:
-                            user.role = ad_identity.role
+                    user.full_name = ad_identity.full_name
+                    user.email = ad_identity.email
+                    if settings.ad_admin_group_dn:
+                        user.role = ad_identity.role
                 user.last_login_at = datetime.now(UTC)
                 db.commit()
                 db.refresh(user)

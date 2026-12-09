@@ -197,14 +197,14 @@ def _verify_microsoft_id_token(id_token: str, expected_nonce: str) -> dict[str, 
     except jwt.InvalidTokenError as exc:
         raise MicrosoftSSOError("invalid_token", f"Microsoft ID token verification failed: {exc}") from exc
 
-    # Verify tenant issuer for single-tenant configurations.
+    # F-18: Strictly verify BOTH issuer AND tenant ID for single-tenant configurations.
     token_tid = str(claims.get("tid") or "").strip().lower()
     issuer = str(claims.get("iss") or "").strip().lower()
     if tenant.lower() not in ("common", "organizations", "consumers"):
         expected_iss = f"https://login.microsoftonline.com/{tenant.lower()}/v2.0"
-        if issuer != expected_iss and token_tid != tenant.lower():
-            raise MicrosoftSSOError("tenant_mismatch", "Token issuer does not match configured tenant")
-    elif not issuer.startswith("https://login.microsoftonline.com/"):
+        if issuer != expected_iss or token_tid != tenant.lower():
+            raise MicrosoftSSOError("tenant_mismatch", "Token issuer or tenant ID does not match configured tenant")
+    elif not issuer.startswith("https://login.microsoftonline.com/") or not token_tid:
         raise MicrosoftSSOError("tenant_mismatch", "Unexpected Microsoft token issuer")
 
     token_nonce = str(claims.get("nonce") or "")

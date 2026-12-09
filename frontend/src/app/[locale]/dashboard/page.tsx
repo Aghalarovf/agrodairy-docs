@@ -267,7 +267,7 @@ export default function DashboardPage() {
 
           <div
             className={`grid auto-rows-fr gap-4 transition-all duration-300 ease-out sm:grid-cols-2 ${
-              hasStagedFiles ? "lg:grid-cols-2" : "lg:grid-cols-3"
+              hasStagedFiles ? "lg:grid-cols-2 2xl:grid-cols-3" : "lg:grid-cols-3"
             }`}
           >
             {orderedCards.map((tool) => {
@@ -355,7 +355,7 @@ export default function DashboardPage() {
         <div
           className={`shrink-0 transition-all duration-300 ease-out ${
             hasStagedFiles
-              ? "mt-6 w-full opacity-100 lg:sticky lg:top-32 lg:mt-0 lg:ml-6 lg:w-[430px] xl:w-[480px] lg:translate-x-0"
+              ? "mt-6 w-full opacity-100 lg:sticky lg:top-32 lg:mt-0 lg:ml-6 lg:w-[460px] xl:w-[540px] 2xl:w-[620px] lg:translate-x-0"
               : "pointer-events-none h-0 w-0 overflow-hidden opacity-0 lg:ml-0 lg:w-0 lg:translate-x-6"
           }`}
         >

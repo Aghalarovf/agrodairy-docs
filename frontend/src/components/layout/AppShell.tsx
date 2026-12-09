@@ -97,7 +97,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
+        <div className="mx-auto flex h-14 w-full max-w-[1600px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-12">
           <Link href={`/${locale}/dashboard`} className="flex shrink-0 items-center gap-2.5">
             <img src="/logo.png" alt="AgroDairy" className="h-8 w-auto shrink-0 object-contain" />
             <span className="whitespace-nowrap text-base font-semibold tracking-tight text-slate-900">
@@ -125,7 +125,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
 
-      <div className="mx-auto max-w-7xl px-4 pt-4 sm:px-6">
+      <div className="mx-auto w-full max-w-[1600px] px-4 pt-4 sm:px-6 lg:px-12">
         <nav className="rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
           <div className="relative grid grid-flow-col auto-cols-fr">
             {(() => {
@@ -172,7 +172,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </nav>
       </div>
 
-      <main key={pathname} className="animate-tab-panel mx-auto max-w-7xl px-4 pb-8 pt-6 sm:px-6">
+      <main key={pathname} className="animate-tab-panel mx-auto w-full max-w-[1600px] px-4 pb-8 pt-6 sm:px-6 lg:px-12">
         {children}
       </main>
     </div>

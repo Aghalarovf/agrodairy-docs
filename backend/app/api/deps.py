@@ -1,4 +1,5 @@
 import hmac
+import ipaddress
 
 from fastapi import Cookie, Depends, Header, HTTPException, Request, status
 import jwt
@@ -9,12 +10,25 @@ from app.core.security import decode_access_token
 from app.models.user import User, UserRole
 
 
+def _is_trusted_proxy(host: str) -> bool:
+    if host in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        return addr.is_loopback or addr.is_private
+    except ValueError:
+        return False
+
+
 def get_client_ip(request: Request) -> str:
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()[:64]
-    if request.client:
-        return request.client.host[:64]
+    peer = request.client.host if request.client else ""
+    # F-08: Only trust X-Real-IP when forwarded by a trusted local/internal reverse proxy.
+    if peer and _is_trusted_proxy(peer):
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip:
+            return real_ip.strip()[:64]
+    if peer:
+        return peer[:64]
     return "unknown"
 
 

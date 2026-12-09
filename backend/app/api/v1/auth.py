@@ -4,7 +4,7 @@ from urllib.parse import urlencode
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import RedirectResponse
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, verify_csrf
@@ -171,7 +171,18 @@ def refresh_session(
         _clear_auth_cookies(response)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Account inactive")
 
-    stored.revoked = True
+    # H4 / F-17: Atomically claim the old refresh token before issuing a successor.
+    claim = db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.id == stored.id, RefreshToken.revoked.is_(False))
+        .values(revoked=True)
+    )
+    if claim.rowcount != 1:
+        db.execute(update(RefreshToken).where(RefreshToken.user_id == stored.user_id).values(revoked=True))
+        db.commit()
+        _clear_auth_cookies(response)
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Refresh token already used")
+
     access_token, _ = create_access_token(user.id, user.role.value, user.username)
     new_raw, new_hash, new_exp = generate_refresh_token()
     csrf_token = generate_csrf_token()
@@ -252,6 +263,8 @@ def change_password(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     current_user.password_hash = hash_password(payload.new_password)
+    # F-16: Revoke all active refresh sessions when a user changes their password.
+    db.execute(update(RefreshToken).where(RefreshToken.user_id == current_user.id).values(revoked=True))
     db.commit()
 
 
@@ -375,6 +388,17 @@ def microsoft_sso_callback(
         )
         db.add(user)
     else:
+        # F-02: Never auto-bind a Microsoft SSO identity to an existing LOCAL account.
+        if user.auth_source != AuthSource.AD:
+            audit.write(
+                event="auth_sso_login",
+                status="failed",
+                user_id=user.id,
+                username=user.username,
+                ip=ip,
+                error="Local account collision blocked",
+            )
+            return _fail_redirect("account_conflict", safe_locale)
         if not user.is_active:
             audit.write(
                 event="auth_sso_login",
@@ -387,11 +411,10 @@ def microsoft_sso_callback(
             return _fail_redirect("account_disabled", safe_locale)
         if not user.transfer_code:
             user.transfer_code = allocate_unique_transfer_code(db)
-        if user.auth_source == AuthSource.AD:
-            user.full_name = identity.full_name
-            user.email = identity.email
-            if get_settings().sso_microsoft_admin_group_id.strip():
-                user.role = identity.role
+        user.full_name = identity.full_name
+        user.email = identity.email
+        if get_settings().sso_microsoft_admin_group_id.strip():
+            user.role = identity.role
 
     user.last_login_at = datetime.now(UTC)
     db.commit()

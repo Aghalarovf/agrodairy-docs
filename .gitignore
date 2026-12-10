@@ -18,3 +18,9 @@ storage/*.db*
 *.zip
 *.egg-info/
 .DS_Store
+tls/*.pem
+tls/*.key
+tls/*.crt
+tls/*.cer
+tls/*.pfx
+tls/*.p12

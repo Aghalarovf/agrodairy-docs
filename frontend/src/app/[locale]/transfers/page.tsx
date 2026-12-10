@@ -215,10 +215,17 @@ export default function TransfersPage() {
   }
 
   function handleDirectDownload(txId: string) {
+    const csrfMatch = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+    const csrfVal = csrfMatch ? decodeURIComponent(csrfMatch[1]) : "";
     const form = document.createElement("form");
     form.method = "POST";
     form.action = directTransferDownloadUrl(txId);
     form.style.display = "none";
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = "csrf_token";
+    input.value = csrfVal;
+    form.appendChild(input);
     document.body.appendChild(form);
     form.submit();
     form.remove();

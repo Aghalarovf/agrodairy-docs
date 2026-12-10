@@ -6,7 +6,7 @@ from pypdf import PdfReader, PdfWriter
 import pypdfium2 as pdfium
 import pytesseract
 
-from app.services.pdf.pdfium_lock import PDFIUM_LOCK
+from app.services.pdf.pdfium_lock import PDFIUM_LOCK, safe_render_scale
 from app.utils.files import PDF_MAGIC, validate_image_file, validate_pdf_file
 
 ALLOWED_OCR_LANGS = frozenset({
@@ -93,7 +93,8 @@ def run_ocr(
                 doc = pdfium.PdfDocument(str(input_path))
                 try:
                     page = doc[idx]
-                    bitmap = page.render(scale=scale)
+                    pw, ph = page.get_size()
+                    bitmap = page.render(scale=safe_render_scale(pw, ph, scale))
                     pil_img = bitmap.to_pil()
                     bitmap.close()
                     page.close()

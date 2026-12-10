@@ -99,16 +99,28 @@ def test_direct_code_handshake_and_encrypted_relay(tmp_path: Path, monkeypatch) 
         assert up.status_code == 200
         assert up.json()["status"] == "ready"
 
-        # Alice cannot download Bob's incoming payload (IDOR check)
-        assert alice_client.post(f"/api/v1/transfers/direct/{tx_id}/download").status_code == 404
+        # Missing CSRF token on download must be rejected (F-20)
+        assert bob_client.post(f"/api/v1/transfers/direct/{tx_id}/download").status_code == 403
 
-        # Bob downloads decrypted payload and relay file is immediately burned
-        dl = bob_client.post(f"/api/v1/transfers/direct/{tx_id}/download")
+        # Alice cannot download Bob's incoming payload (IDOR check)
+        assert alice_client.post(
+            f"/api/v1/transfers/direct/{tx_id}/download",
+            headers={"X-CSRF-Token": a_csrf},
+        ).status_code == 404
+
+        # Bob downloads decrypted payload (with CSRF token) and relay file is immediately burned
+        dl = bob_client.post(
+            f"/api/v1/transfers/direct/{tx_id}/download",
+            data={"csrf_token": b_csrf},
+        )
         assert dl.status_code == 200
         assert dl.content == payload
 
         # Second download is rejected (already completed & burned)
-        assert bob_client.post(f"/api/v1/transfers/direct/{tx_id}/download").status_code == 404
+        assert bob_client.post(
+            f"/api/v1/transfers/direct/{tx_id}/download",
+            headers={"X-CSRF-Token": b_csrf},
+        ).status_code == 404
 
         # Bob rotates his 9-digit transfer code
         rot = bob_client.post("/api/v1/transfers/direct/code/rotate", headers={"X-CSRF-Token": b_csrf})

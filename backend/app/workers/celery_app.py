@@ -22,6 +22,9 @@ celery_app.conf.update(
     worker_prefetch_multiplier=1,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
+    # Security (F-14): Prevent pathological PDF/OCR jobs from pinning worker slots forever.
+    task_soft_time_limit=240,
+    task_time_limit=300,
     worker_concurrency=settings.max_global_concurrency,
     broker_connection_retry_on_startup=True,
     result_expires=3600,

@@ -21,7 +21,7 @@ from app.core.runtime_config import get_runtime_settings
 from app.models.document import Document
 from app.models.user import User
 from app.schemas.document import DocumentListResponse, DocumentOut
-from app.services.pdf.pdfium_lock import PDFIUM_LOCK
+from app.services.pdf.pdfium_lock import PDFIUM_LOCK, safe_render_scale
 from app.utils.files import content_disposition_header
 from app.utils.storage import get_user_storage_bytes, resolve_user_document_path
 
@@ -38,7 +38,8 @@ def _render_pdf_page_png(source: Path | bytes, page_index: int) -> bytes:
             if page_index < 0 or page_index >= len(doc):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview page out of range")
             page = doc[page_index]
-            bitmap = page.render(scale=1.5)
+            pw, ph = page.get_size()
+            bitmap = page.render(scale=safe_render_scale(pw, ph, 1.5))
             pil_img = bitmap.to_pil()
             bitmap.close()
             page.close()

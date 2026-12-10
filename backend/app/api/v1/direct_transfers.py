@@ -1,11 +1,12 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+import hmac
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Cookie, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, verify_csrf
@@ -15,7 +16,6 @@ from app.core.database import as_utc, get_db
 from app.core.rate_limit import (
     check_login_rate_limit,
     record_login_failure,
-    reset_login_failures,
 )
 from app.core.runtime_config import get_runtime_settings
 from app.models.direct_transfer import DirectTransfer, DirectTransferStatus
@@ -234,7 +234,8 @@ def create_direct_request(
     if recipient.id == current_user.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot send a direct transfer to your own code")
 
-    reset_login_failures(rate_key)
+    # Security (F-09): Do NOT reset rate-limit failures on a valid code lookup,
+    # otherwise an attacker can reset their counter after every 4 guesses using a known code.
     now = datetime.now(UTC)
     item = DirectTransfer(
         sender_id=current_user.id,
@@ -384,9 +385,20 @@ async def upload_direct_payload(
     if not item or item.status != DirectTransferStatus.ACCEPTED or as_utc(item.expires_at) < now:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Recipient must accept transfer before upload")
 
-    item.status = DirectTransferStatus.UPLOADING
-    item.updated_at = now
+    # Security (F-36/H3): Atomically claim ACCEPTED -> UPLOADING to prevent concurrent double-upload races.
+    claim = db.execute(
+        update(DirectTransfer)
+        .where(
+            DirectTransfer.id == transfer_id,
+            DirectTransfer.sender_id == current_user.id,
+            DirectTransfer.status == DirectTransferStatus.ACCEPTED,
+        )
+        .values(status=DirectTransferStatus.UPLOADING, updated_at=now)
+    )
     db.commit()
+    if claim.rowcount != 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Transfer upload already in progress or completed")
+    db.refresh(item)
 
     stored_filename = f"direct_{uuid.uuid4().hex}.enc"
     dest_path = resolve_transfer_path(stored_filename)
@@ -431,9 +443,18 @@ async def upload_direct_payload(
 def download_direct_payload(
     transfer_id: str,
     request: Request,
+    csrf_cookie: str | None = Cookie(default=None, alias="csrf_token"),
+    x_csrf_token: str | None = Header(default=None, alias="X-CSRF-Token"),
+    csrf_form_token: str | None = Form(default=None, alias="csrf_token"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
+    # Security (F-20): Require double-submit CSRF token via X-CSRF-Token header or form field
+    # so cross-site POST forms cannot silently burn a recipient's one-time direct transfer.
+    submitted_csrf = x_csrf_token or csrf_form_token
+    if not csrf_cookie or not submitted_csrf or not hmac.compare_digest(csrf_cookie, submitted_csrf):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="CSRF token invalid or missing")
+
     item = db.scalar(
         select(DirectTransfer).where(DirectTransfer.id == transfer_id, DirectTransfer.recipient_id == current_user.id)
     )
@@ -445,9 +466,19 @@ def download_direct_payload(
     if not enc_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Encrypted relay payload missing")
 
-    item.status = DirectTransferStatus.COMPLETED
-    item.updated_at = now
+    # Security (H3): Atomically claim READY -> COMPLETED so concurrent downloads cannot both stream.
+    claim = db.execute(
+        update(DirectTransfer)
+        .where(
+            DirectTransfer.id == item.id,
+            DirectTransfer.recipient_id == current_user.id,
+            DirectTransfer.status == DirectTransferStatus.READY,
+        )
+        .values(status=DirectTransferStatus.COMPLETED, updated_at=now)
+    )
     db.commit()
+    if claim.rowcount != 1:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Direct transfer is not ready for download")
 
     get_audit_logger().write(
         event="direct_transfer_download",

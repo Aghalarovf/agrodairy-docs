@@ -13,6 +13,8 @@ services:
         condition: service_started
     security_opt:
       - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     networks:
       - edge
       - internal
@@ -28,6 +30,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: 1g
+    pids_limit: 256
     networks:
       - internal
 
@@ -54,6 +58,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: 2g
+    pids_limit: 256
     networks:
       - internal
 
@@ -66,7 +72,7 @@ services:
       - .env
     environment:
       - OMP_THREAD_LIMIT=1
-    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info", "--autoscale=50,4", "--max-tasks-per-child=200"]
+    command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info", "--autoscale=20,4", "--max-tasks-per-child=100"]
     volumes:
       - pdf_storage:/app/storage
     depends_on:
@@ -78,6 +84,8 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    mem_limit: 4g
+    pids_limit: 512
     networks:
       - internal
 
@@ -125,7 +133,7 @@ services:
   valkey:
     image: valkey/valkey:7.2-alpine
     restart: unless-stopped
-    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
     volumes:
       - valkey_data:/data
     healthcheck:

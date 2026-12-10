@@ -32,7 +32,7 @@ from app.services.pdf.office import (
     convert_office_to_visual_pdf,
     validate_office_file,
 )
-from app.services.pdf.pdfium_lock import PDFIUM_LOCK
+from app.services.pdf.pdfium_lock import PDFIUM_LOCK, safe_render_scale
 from app.utils.files import PDF_MAGIC, sanitize_display_filename, validate_image_file, validate_pdf_file
 from app.utils.storage import cleanup_job_workdir, create_job_workdir, save_upload_streaming
 from app.workers.dispatcher import dispatch_pdf_job, get_system_concurrency_snapshot
@@ -270,7 +270,8 @@ def _render_pdf_page_preview_dict(
         doc = pdfium.PdfDocument(pdf_bytes)
         try:
             pdf_page = doc[target_page - 1]
-            bitmap = pdf_page.render(scale=1.2)
+            pw, ph = pdf_page.get_size()
+            bitmap = pdf_page.render(scale=safe_render_scale(pw, ph, 1.2))
             pil_img = bitmap.to_pil()
             bitmap.close()
             pdf_page.close()
@@ -564,7 +565,8 @@ def render_editor_page(
             if page < 1 or page > len(doc):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Page out of range")
             pdf_page = doc[page - 1]
-            bitmap = pdf_page.render(scale=scale)
+            pw, ph = pdf_page.get_size()
+            bitmap = pdf_page.render(scale=safe_render_scale(pw, ph, scale))
             pil_img = bitmap.to_pil()
             bitmap.close()
             pdf_page.close()

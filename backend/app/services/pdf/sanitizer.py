@@ -28,6 +28,78 @@ _CLEAN_APP_XML = (
 )
 
 
+_DANGEROUS_DICT_KEYS = (
+    "/OpenAction",
+    "/AA",
+    "/JavaScript",
+    "/JS",
+    "/Launch",
+    "/RichMedia",
+    "/EmbeddedFiles",
+    "/XFA",
+    "/SubmitForm",
+    "/ImportData",
+    "/GoToR",
+    "/GoToE",
+    "/Sound",
+    "/Movie",
+)
+
+_DANGEROUS_ACTION_SUBTYPES = frozenset({
+    "/JavaScript",
+    "/Launch",
+    "/SubmitForm",
+    "/ImportData",
+    "/GoToR",
+    "/GoToE",
+    "/RichMediaExecute",
+    "/ResetForm",
+})
+
+
+def _strip_active_objects_recursive(obj: pikepdf.Object, visited: set[tuple[int, int]]) -> None:
+    if isinstance(obj, pikepdf.Dictionary):
+        objgen = obj.objgen
+        if objgen != (0, 0):
+            if objgen in visited:
+                return
+            visited.add(objgen)
+
+        for key in _DANGEROUS_DICT_KEYS:
+            if key in obj:
+                del obj[key]
+
+        # Remove dangerous /A (Action) dictionaries (e.g. JS/Launch/SubmitForm on links/outlines/fields).
+        if "/A" in obj:
+            act = obj["/A"]
+            if isinstance(act, pikepdf.Dictionary):
+                subtype = str(act.get("/S", ""))
+                if subtype in _DANGEROUS_ACTION_SUBTYPES or "/JS" in act or "/JavaScript" in act:
+                    del obj["/A"]
+
+        # Clean /Names tree entries specifically for /JavaScript and /EmbeddedFiles.
+        if "/Names" in obj and isinstance(obj["/Names"], pikepdf.Dictionary):
+            names_dict = obj["/Names"]
+            for bad_name in ("/JavaScript", "/EmbeddedFiles"):
+                if bad_name in names_dict:
+                    del names_dict[bad_name]
+
+        for k in list(obj.keys()):
+            if k in ("/Parent", "/P", "/Prev", "/Next"):
+                continue
+            try:
+                child = obj[k]
+            except Exception:
+                continue
+            if isinstance(child, (pikepdf.Dictionary, pikepdf.Array)):
+                _strip_active_objects_recursive(child, visited)
+
+    elif isinstance(obj, pikepdf.Array):
+        for item in list(obj):
+            if isinstance(item, (pikepdf.Dictionary, pikepdf.Array)):
+                _strip_active_objects_recursive(item, visited)
+
+
 def _sanitize_pdf(input_path: Path, output_path: Path, strip_annotations: bool) -> tuple[Path, str, int]:
     page_count = validate_pdf_file(input_path)
     with pikepdf.open(str(input_path)) as pdf:
@@ -36,10 +108,19 @@ def _sanitize_pdf(input_path: Path, output_path: Path, strip_annotations: bool) 
                 del pdf.docinfo[key]
         if "/Metadata" in pdf.Root:
             del pdf.Root["/Metadata"]
-        if strip_annotations:
-            for page in pdf.pages:
-                if "/Annots" in page:
-                    del page["/Annots"]
+
+        # H2 / F-04: Recursively strip active actions, JS, Launch, XFA, and embedded files.
+        _strip_active_objects_recursive(pdf.Root, set())
+        if "/AcroForm" in pdf.Root and isinstance(pdf.Root["/AcroForm"], pikepdf.Dictionary):
+            if "/XFA" in pdf.Root["/AcroForm"]:
+                del pdf.Root["/AcroForm"]["/XFA"]
+
+        for page in pdf.pages:
+            if "/AA" in page:
+                del page["/AA"]
+            if strip_annotations and "/Annots" in page:
+                del page["/Annots"]
+
         pdf.remove_unreferenced_resources()
         pdf.save(
             str(output_path),

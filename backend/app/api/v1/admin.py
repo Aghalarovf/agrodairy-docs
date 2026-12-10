@@ -2,7 +2,7 @@ import shutil
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, require_admin, verify_csrf
@@ -19,6 +19,7 @@ from app.core.runtime_config import (
 from app.core.security import hash_password, validate_password_policy
 from app.models.direct_transfer import DirectTransfer
 from app.models.document import Document
+from app.models.token import RefreshToken
 from app.models.transfer import FileTransfer
 from app.models.user import AuthSource, User, UserRole
 from app.schemas.admin import (
@@ -189,8 +190,11 @@ def update_user(
         user.email = payload.email.strip() or None
     if payload.role is not None:
         user.role = payload.role
+    revoke_sessions = False
     if payload.is_active is not None:
         user.is_active = payload.is_active
+        if not payload.is_active:
+            revoke_sessions = True
     if payload.new_password is not None:
         if user.auth_source != AuthSource.LOCAL:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot reset AD user password")
@@ -199,6 +203,10 @@ def update_user(
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
         user.password_hash = hash_password(payload.new_password)
+        revoke_sessions = True
+
+    if revoke_sessions:
+        db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
 
     db.commit()
     db.refresh(user)

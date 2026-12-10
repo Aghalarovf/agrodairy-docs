@@ -4,7 +4,7 @@ import zipfile
 from PIL import Image, ImageOps
 import pypdfium2 as pdfium
 
-from app.services.pdf.pdfium_lock import PDFIUM_LOCK
+from app.services.pdf.pdfium_lock import PDFIUM_LOCK, safe_render_scale
 from app.utils.files import validate_image_file, validate_pdf_file
 
 
@@ -54,7 +54,8 @@ def pdf_to_images(
                 doc = pdfium.PdfDocument(str(input_path))
                 try:
                     page = doc[idx]
-                    bitmap = page.render(scale=scale)
+                    pw, ph = page.get_size()
+                    bitmap = page.render(scale=safe_render_scale(pw, ph, scale))
                     pil_img = bitmap.to_pil()
                     bitmap.close()
                     page.close()

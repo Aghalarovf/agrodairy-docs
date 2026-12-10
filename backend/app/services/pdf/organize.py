@@ -203,35 +203,57 @@ def _render_annotations_overlay(
     return buf
 
 
-def _strip_redacted_text_from_pdf(
+def _strip_redacted_content_from_pdf(
     pdf_bytes: bytes,
-    redactions_by_page: dict[int, list[tuple[float, float, float, float]]],
+    text_replace_by_page: dict[int, list[tuple[float, float, float, float]]],
+    security_redacts_by_page: dict[int, list[tuple[float, float, float, float]]],
 ) -> bytes:
-    """Permanently remove original PDF text objects inside replaced/redacted bounding boxes."""
-    if not redactions_by_page:
+    """
+    H1 / F-05:
+    - Security redactions (`redact`) permanently remove underlying text, image pixels, and touched vector art.
+    - Text replacements (`sourceBlockId`) remove underlying text while preserving table borders/images.
+    """
+    if not text_replace_by_page and not security_redacts_by_page:
         return pdf_bytes
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
-        for page_idx, rects in redactions_by_page.items():
+        all_pages = sorted(set(text_replace_by_page.keys()) | set(security_redacts_by_page.keys()))
+        for page_idx in all_pages:
             if page_idx < 0 or page_idx >= len(doc):
                 continue
             page = doc[page_idx]
             pw = float(page.rect.width)
             ph = float(page.rect.height)
-            for rx, ry, rw, rh in rects:
-                # Slight inward inset prevents clipping adjacent words on the same line.
-                pad_x = min(1.0, rw * pw * 0.04)
-                pad_y = min(0.8, rh * ph * 0.04)
-                x0 = max(0.0, rx * pw + pad_x)
-                y0 = max(0.0, ry * ph + pad_y)
-                x1 = min(pw, (rx + rw) * pw - pad_x)
-                y1 = min(ph, (ry + rh) * ph - pad_y)
-                if x1 > x0 and y1 > y0:
-                    page.add_redact_annot(pymupdf.Rect(x0, y0, x1, y1), fill=False)
-            page.apply_redactions(
-                images=pymupdf.PDF_REDACT_IMAGE_NONE,
-                graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
-            )
+
+            sec_rects = security_redacts_by_page.get(page_idx, [])
+            if sec_rects:
+                for rx, ry, rw, rh in sec_rects:
+                    x0 = max(0.0, rx * pw)
+                    y0 = max(0.0, ry * ph)
+                    x1 = min(pw, (rx + rw) * pw)
+                    y1 = min(ph, (ry + rh) * ph)
+                    if x1 > x0 and y1 > y0:
+                        page.add_redact_annot(pymupdf.Rect(x0, y0, x1, y1), fill=(0, 0, 0))
+                page.apply_redactions(
+                    images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                    graphics=getattr(pymupdf, "PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED", 2),
+                )
+
+            txt_rects = text_replace_by_page.get(page_idx, [])
+            if txt_rects:
+                for rx, ry, rw, rh in txt_rects:
+                    pad_x = min(1.0, rw * pw * 0.04)
+                    pad_y = min(0.8, rh * ph * 0.04)
+                    x0 = max(0.0, rx * pw + pad_x)
+                    y0 = max(0.0, ry * ph + pad_y)
+                    x1 = min(pw, (rx + rw) * pw - pad_x)
+                    y1 = min(ph, (ry + rh) * ph - pad_y)
+                    if x1 > x0 and y1 > y0:
+                        page.add_redact_annot(pymupdf.Rect(x0, y0, x1, y1), fill=False)
+                page.apply_redactions(
+                    images=pymupdf.PDF_REDACT_IMAGE_NONE,
+                    graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
+                )
         return doc.tobytes(garbage=3, deflate=True)
     finally:
         doc.close()
@@ -266,7 +288,8 @@ def organize_pdf(
     writer = PdfWriter()
     out_total = len(operations)
     pending_overlays: list[tuple[int, BytesIO, float, float]] = []
-    redactions_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    text_replace_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
+    security_redacts_by_page: dict[int, list[tuple[float, float, float, float]]] = {}
 
     for out_idx, op in enumerate(operations, start=1):
         is_blank = bool(op.get("blank", False))
@@ -308,12 +331,18 @@ def organize_pdf(
         annotations = op.get("annotations") if isinstance(op.get("annotations"), list) else []
         for ann in annotations[:150]:
             akind = str(ann.get("type", ""))
-            if akind == "redact" or (akind == "text" and ann.get("sourceBlockId")):
+            if akind == "redact":
+                rx = _clamp(ann.get("x"), 0.0, 1.0, 0.0)
+                ry = _clamp(ann.get("y"), 0.0, 1.0, 0.0)
+                rw = _clamp(ann.get("w"), 0.005, 1.0, 0.05)
+                rh = _clamp(ann.get("h"), 0.005, 1.0, 0.02)
+                security_redacts_by_page.setdefault(out_idx - 1, []).append((rx, ry, rw, rh))
+            elif akind == "text" and ann.get("sourceBlockId"):
                 rx = _clamp(ann.get("x"), 0.0, 1.0, 0.0)
                 ry = _clamp(ann.get("y"), 0.0, 1.0, 0.0)
                 rw = _clamp(ann.get("origW") or ann.get("w"), 0.005, 1.0, 0.05)
                 rh = _clamp(ann.get("origH") or ann.get("h"), 0.005, 1.0, 0.02)
-                redactions_by_page.setdefault(out_idx - 1, []).append((rx, ry, rw, rh))
+                text_replace_by_page.setdefault(out_idx - 1, []).append((rx, ry, rw, rh))
 
         if annotations or header_text or footer_text or add_page_numbers:
             llx = float(added_page.mediabox.left)
@@ -341,7 +370,11 @@ def organize_pdf(
     #    can never collide with or overwrite the original PDF's embedded font subsets.
     base_buf = BytesIO()
     writer.write(base_buf)
-    base_bytes = _strip_redacted_text_from_pdf(base_buf.getvalue(), redactions_by_page)
+    base_bytes = _strip_redacted_content_from_pdf(
+        base_buf.getvalue(),
+        text_replace_by_page,
+        security_redacts_by_page,
+    )
     with pikepdf.open(BytesIO(base_bytes)) as base_pdf:
         for page_idx, overlay_buf, llx, lly in pending_overlays:
             overlay_buf.seek(0)

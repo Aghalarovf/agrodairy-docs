@@ -6,13 +6,14 @@ import uuid
 from fastapi import APIRouter, Cookie, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 import jwt
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, verify_csrf
 from app.core.audit_logger import get_audit_logger
 from app.core.crypto import decrypt_file_stream, encrypt_stream_to_file
 from app.core.database import as_utc, get_db
+from app.core.rate_limit import check_login_rate_limit, record_login_failure
 from app.core.runtime_config import get_runtime_settings
 from app.core.security import decode_access_token, hash_password, hash_token, verify_password
 from app.models.transfer import FileTransfer
@@ -87,8 +88,8 @@ async def create_transfer(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="max_downloads must be between 1 and 100")
 
     clean_pwd = access_password.strip()
-    if clean_pwd and len(clean_pwd) < 4:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Transfer password must be at least 4 characters")
+    if clean_pwd and len(clean_pwd) < 8:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Transfer password must be at least 8 characters")
 
     stored_filename = f"{uuid.uuid4().hex}.enc"
     dest_path = resolve_transfer_path(stored_filename)
@@ -223,16 +224,26 @@ def get_share_info(
 @router.post("/share/{share_token}/verify")
 def verify_share_access(
     share_token: str,
+    request: Request,
     password: str = Form(default=""),
     access_token: str | None = Cookie(default=None, alias="access_token"),
     db: Session = Depends(get_db),
 ) -> dict[str, bool]:
+    ip = get_client_ip(request)
+    rate_key = f"share_pwd:{hash_token(share_token)[:16]}:{ip}"
+    allowed, retry_after = check_login_rate_limit(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed attempts. Try again in {retry_after}s",
+        )
     transfer = _get_active_transfer(db, share_token)
     caller = _optional_user(access_token, db)
     if transfer.require_auth and not caller:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sign in required")
     if transfer.password_hash:
         if not password.strip() or not verify_password(password.strip(), transfer.password_hash):
+            record_login_failure(rate_key)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid transfer password")
     return {"ok": True}
 
@@ -248,6 +259,13 @@ def download_share(
 ) -> StreamingResponse:
     ip = get_client_ip(request)
     audit = get_audit_logger()
+    rate_key = f"share_pwd:{hash_token(share_token)[:16]}:{ip}"
+    allowed, retry_after = check_login_rate_limit(rate_key)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many failed attempts. Try again in {retry_after}s",
+        )
     transfer = _get_active_transfer(db, share_token)
     caller = _optional_user(access_token, db)
 
@@ -257,6 +275,7 @@ def download_share(
     if transfer.password_hash:
         supplied = (x_transfer_password or password or "").strip()
         if not supplied or not verify_password(supplied, transfer.password_hash):
+            record_login_failure(rate_key)
             audit.write(
                 event="transfer_download",
                 status="failed",
@@ -273,11 +292,26 @@ def download_share(
     if not enc_path.exists():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Encrypted file is no longer available")
 
-    transfer.download_count += 1
+    # H3 / F-10: Atomically claim a download slot to prevent concurrent max_downloads bypass.
+    claim = db.execute(
+        update(FileTransfer)
+        .where(
+            FileTransfer.id == transfer.id,
+            FileTransfer.is_revoked.is_(False),
+            FileTransfer.download_count < FileTransfer.max_downloads,
+        )
+        .values(download_count=FileTransfer.download_count + 1)
+        .execution_options(synchronize_session=False)
+    )
+    if claim.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Transfer link expired or unavailable")
+    db.commit()
+    db.refresh(transfer)
     burn_after = transfer.download_count >= transfer.max_downloads
     if burn_after:
         transfer.is_revoked = True
-    db.commit()
+        db.commit()
 
     audit.write(
         event="transfer_download",

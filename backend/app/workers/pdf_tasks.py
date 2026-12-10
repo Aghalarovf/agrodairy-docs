@@ -198,7 +198,22 @@ def process_pdf_job(
 ) -> dict[str, Any]:
     acquired = try_acquire_slot(job_id, user_id)
     if acquired <= 0:
-        raise self.retry(countdown=2, max_retries=None)
+        # Security (F-14): Bound slot-acquisition retries so deadlocks cannot loop forever.
+        if self.request.retries >= 30:
+            db = SessionLocal()
+            try:
+                job = db.get(Job, job_id)
+                if job and job.status == JobStatus.QUEUED:
+                    job.status = JobStatus.FAILED
+                    job.error_message = "Worker capacity timeout; please retry."
+                    job.completed_at = datetime.now(UTC)
+                    db.commit()
+            finally:
+                remove_from_queue_order(job_id)
+                cleanup_job_workdir(job_id)
+                db.close()
+            return {"status": "failed", "error": "Worker capacity timeout"}
+        raise self.retry(countdown=2, max_retries=30)
 
     remove_from_queue_order(job_id)
     try:

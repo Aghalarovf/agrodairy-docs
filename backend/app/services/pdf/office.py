@@ -1,12 +1,17 @@
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import textwrap
 import threading
-import xml.etree.ElementTree as ET
 import zipfile
+
+try:
+    from defusedxml import ElementTree as ET
+except ImportError:
+    import xml.etree.ElementTree as ET
 
 from pypdf import PdfReader
 from reportlab.lib.pagesizes import A4
@@ -114,6 +119,9 @@ def validate_office_file(path: Path) -> str:
             names = set(zf.namelist())
             if marker not in names:
                 raise ValueError(f"File does not match expected {ext} structure")
+            # F-24: Reject macro-enabled OOXML payloads disguised with standard extensions.
+            if any(n.lower().endswith("vbaproject.bin") for n in names):
+                raise ValueError("Macro-enabled Office files are not allowed")
             total_uncompressed = sum(info.file_size for info in zf.infolist())
             if total_uncompressed > _MAX_UNCOMPRESSED_OFFICE_BYTES:
                 raise ValueError("Office archive exceeds safe decompression limit")
@@ -229,16 +237,29 @@ def _convert_with_libreoffice(soffice: str, input_path: Path, output_path: Path)
             str(out_dir),
             str(input_path),
         ]
-        result = subprocess.run(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=120,
-            check=False,
-        )
-        if result.returncode != 0:
-            err = result.stderr.decode("utf-8", errors="replace").strip()
-            raise RuntimeError(f"LibreOffice conversion failed: {err[:200] or 'exit ' + str(result.returncode)}")
+        # M5 / F-24: Run LibreOffice in its own process group on POSIX so timeouts kill child soffice.bin too.
+        popen_kwargs: dict = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
+        }
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        proc = subprocess.Popen(cmd, **popen_kwargs)
+        try:
+            _, stderr_bytes = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired as exc:
+            if os.name != "nt":
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    proc.kill()
+            else:
+                proc.kill()
+            proc.communicate()
+            raise RuntimeError("LibreOffice conversion timed out") from exc
+        if proc.returncode != 0:
+            err = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"LibreOffice conversion failed: {err[:200] or 'exit ' + str(proc.returncode)}")
 
         produced = out_dir / f"{input_path.stem}.pdf"
         if not produced.exists():

@@ -2,6 +2,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import inspect, select, text
 
 from app.api.v1.router import api_router
@@ -59,6 +60,13 @@ def _ensure_user_transfer_codes() -> None:
         db.close()
 
 
+def _ensure_document_save_column() -> None:
+    with engine.begin() as conn:
+        cols = {c["name"] for c in inspect(conn).get_columns("documents")}
+        if "save_to_storage" not in cols:
+            conn.execute(text("ALTER TABLE documents ADD COLUMN save_to_storage BOOLEAN NOT NULL DEFAULT FALSE"))
+
+
 def _init_database() -> None:
     # Serialize schema creation across multi-worker startup using a PostgreSQL advisory lock.
     if engine.dialect.name == "postgresql":
@@ -68,6 +76,7 @@ def _init_database() -> None:
     else:
         Base.metadata.create_all(bind=engine)
     _ensure_user_transfer_codes()
+    _ensure_document_save_column()
     _bootstrap_initial_admin()
 
 
@@ -96,6 +105,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,

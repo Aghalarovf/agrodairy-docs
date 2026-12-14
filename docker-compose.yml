@@ -43,7 +43,8 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     volumes:
       - pdf_storage:/app/storage
     depends_on:
@@ -71,7 +72,8 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       - OMP_THREAD_LIMIT=1
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info", "--autoscale=20,4", "--max-tasks-per-child=100"]
@@ -97,7 +99,8 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     env_file:
-      - .env
+      - path: .env
+        required: false
     command: ["celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=info"]
     volumes:
       - pdf_storage:/app/storage
@@ -118,7 +121,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-pdfstudio}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       POSTGRES_DB: ${POSTGRES_DB:-pdfstudio}
     volumes:
       - pg_data:/var/lib/postgresql/data
@@ -135,7 +138,10 @@ services:
   valkey:
     image: valkey/valkey:7.2-alpine
     restart: unless-stopped
-    command: ["valkey-server", "--requirepass", "${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "noeviction"]
+    command:
+      - sh
+      - -c
+      - 'test -n "$$VALKEY_PASSWORD" || { echo "ERROR: VALKEY_PASSWORD is required in .env (run ./docker-up.sh to auto-generate .env)"; exit 1; }; exec valkey-server --requirepass "$$VALKEY_PASSWORD" --appendonly yes --maxmemory 512mb --maxmemory-policy noeviction'
     volumes:
       - valkey_data:/data
     healthcheck:
@@ -144,7 +150,7 @@ services:
       timeout: 5s
       retries: 5
     environment:
-      VALKEY_PASSWORD: ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+      VALKEY_PASSWORD: ${VALKEY_PASSWORD:-}
     security_opt:
       - no-new-privileges:true
     networks:

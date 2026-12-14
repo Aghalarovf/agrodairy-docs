@@ -23,7 +23,7 @@ from app.models.user import User
 from app.schemas.document import DocumentListResponse, DocumentOut
 from app.services.pdf.pdfium_lock import PDFIUM_LOCK, safe_render_scale
 from app.utils.files import content_disposition_header
-from app.utils.storage import get_user_storage_bytes, resolve_user_document_path
+from app.utils.storage import get_user_storage_bytes, resolve_user_document_path, user_documents_dir
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -66,15 +66,24 @@ def list_my_documents(
             .order_by(Document.created_at.desc())
         )
     )
+    user_dir = user_documents_dir(current_user.id).resolve()
     items: list[DocumentOut] = []
+    total_bytes = 0
     for d in docs:
         out = DocumentOut.model_validate(d)
-        try:
-            out.file_available = resolve_user_document_path(current_user.id, d.stored_filename).exists()
-        except Exception:
+        if d.save_to_storage:
+            try:
+                candidate = (user_dir / d.stored_filename).resolve()
+                if candidate.is_relative_to(user_dir) and candidate.is_file():
+                    out.file_available = True
+                    total_bytes += candidate.stat().st_size
+                else:
+                    out.file_available = False
+            except Exception:
+                out.file_available = False
+        else:
             out.file_available = False
         items.append(out)
-    total_bytes = get_user_storage_bytes(db, current_user.id)
     return DocumentListResponse(
         items=items,
         total_bytes=total_bytes,
@@ -299,6 +308,7 @@ def download_document(
         output_bytes=doc.size_bytes,
         meta={"document_id": doc.id},
     )
+    background = None if doc.save_to_storage else BackgroundTask(_purge_file_safely, file_path)
     return FileResponse(
         path=str(file_path),
         media_type=doc.mime_type,
@@ -307,7 +317,7 @@ def download_document(
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "sandbox",
         },
-        background=BackgroundTask(_purge_file_safely, file_path),
+        background=background,
     )
 
 

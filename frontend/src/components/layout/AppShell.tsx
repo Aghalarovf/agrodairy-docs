@@ -4,7 +4,7 @@ import { FolderClock, LayoutGrid, Loader2, LogOut, MessageSquarePlus, Send, Shie
 import { useLocale, useTranslations } from "next-intl";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
 import { useAuth } from "@/context/AuthContext";
@@ -19,6 +19,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { user, loading, logout } = useAuth();
   const { clearStagedFiles } = useStagedFiles();
   const [incomingCount, setIncomingCount] = useState(0);
+  const pathnameRef = useRef(pathname);
+  pathnameRef.current = pathname;
 
   useEffect(() => {
     if (!loading && !user) {
@@ -27,13 +29,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [loading, user, locale, router]);
 
   useEffect(() => {
-    if (!user || pathname.includes("/transfers")) return;
+    if (!user) return;
     let cancelled = false;
     let stopped = false;
     let timer: ReturnType<typeof setInterval> | null = null;
 
     async function pollInbox() {
-      if (stopped || (typeof document !== "undefined" && document.visibilityState !== "visible")) {
+      if (
+        stopped ||
+        pathnameRef.current.includes("/transfers") ||
+        (typeof document !== "undefined" && document.visibilityState !== "visible")
+      ) {
         return;
       }
       try {
@@ -57,7 +63,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     }
 
     void pollInbox();
-    timer = setInterval(() => void pollInbox(), 8000);
+    timer = setInterval(() => void pollInbox(), 12000);
     document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       cancelled = true;
@@ -65,7 +71,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       if (timer) clearInterval(timer);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [user, pathname]);
+  }, [user]);
 
   if (loading || !user) {
     return (

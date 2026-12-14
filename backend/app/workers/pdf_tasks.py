@@ -120,6 +120,7 @@ def execute_pdf_job(
         else:
             raise ValueError(f"Unsupported tool: {tool}")
 
+        save_to_storage = bool(params.get("save_to_storage", False))
         doc = store_output_document(
             db,
             user_id=user.id,
@@ -129,6 +130,7 @@ def execute_pdf_job(
             display_name=output_display_name,
             mime_type=mime_type,
             page_count=page_count,
+            save_to_storage=save_to_storage,
         )
 
         job.status = JobStatus.COMPLETED
@@ -151,7 +153,7 @@ def execute_pdf_job(
             input_bytes=job.input_total_bytes,
             output_bytes=doc.size_bytes,
             duration_ms=duration_ms,
-            meta={"document_id": doc.id, "page_count": page_count},
+            meta={"document_id": doc.id, "page_count": page_count, "save_to_storage": save_to_storage},
         )
         return {"status": "completed", "document_id": doc.id}
 

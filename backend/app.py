@@ -49,7 +49,7 @@ def _build_default_env_content(host_ip: str) -> tuple[str, str]:
     pg_pwd = secrets.token_hex(24)
     valkey_pwd = secrets.token_hex(24)
     admin_pwd = f"AgD!{secrets.token_urlsafe(12)}9a"
-    cors_origins = f"http://{host_ip},http://{host_ip}:3000,http://localhost:3000"
+    cors_origins = f"https://{host_ip},https://localhost"
 
     content = f"""# AgroDairy Docs — Single Source of Truth Configuration
 # Edit values here; changes apply across Backend, Frontend, and Docker.
@@ -57,9 +57,11 @@ def _build_default_env_content(host_ip: str) -> tuple[str, str]:
 # --- Server & Network ---
 ENVIRONMENT=development
 APP_NAME=AgroDairy Docs
-BIND_HOST={host_ip}
+BIND_HOST=0.0.0.0
 HOST={host_ip}
 HTTP_PORT=80
+HTTPS_PORT=443
+USE_HTTPS=true
 PORT=8000
 FRONTEND_PORT=3000
 CORS_ORIGINS={cors_origins}
@@ -68,7 +70,7 @@ CORS_ORIGINS={cors_origins}
 SECRET_KEY={secret_key}
 JWT_ACCESS_EXPIRE_MINUTES=15
 JWT_REFRESH_EXPIRE_DAYS=7
-COOKIE_SECURE=false
+COOKIE_SECURE=true
 
 # --- Initial Local Admin ---
 INITIAL_ADMIN_USERNAME=admin
@@ -209,21 +211,27 @@ def _configure_standalone_env() -> tuple[str | None, bool]:
     os.environ.setdefault("ENVIRONMENT", "development")
     use_https = os.environ.get("USE_HTTPS", "true").lower() not in ("0", "false", "no")
     os.environ["COOKIE_SECURE"] = "true" if use_https else os.environ.get("COOKIE_SECURE", "false")
-    host = os.environ.get("HOST") or os.environ.get("BIND_HOST") or _detect_local_ip()
+    detected_ip = _detect_local_ip()
+    host = os.environ.get("HOST") or os.environ.get("BIND_HOST") or detected_ip
     os.environ.setdefault("HOST", host)
-    os.environ.setdefault("BIND_HOST", host)
+    os.environ.setdefault("BIND_HOST", "0.0.0.0")
     frontend_port = os.environ.get("FRONTEND_PORT", "3000")
     https_port = os.environ.get("HTTPS_PORT", "443")
 
     connect_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
-    https_origin = f"https://{connect_host}" if https_port == "443" else f"https://{connect_host}:{https_port}"
-    default_cors = f"{https_origin},https://localhost,http://{connect_host}:{frontend_port},http://localhost:{frontend_port}"
+    port_suffix = "" if https_port == "443" else f":{https_port}"
+    https_origin = f"https://{connect_host}{port_suffix}"
+    detected_https_origin = f"https://{detected_ip}{port_suffix}"
+    localhost_https_origin = f"https://localhost{port_suffix}"
+    default_cors = ",".join(
+        dict.fromkeys([https_origin, detected_https_origin, localhost_https_origin, f"http://{connect_host}:{frontend_port}", f"http://localhost:{frontend_port}"])
+    )
     existing_cors = os.environ.get("CORS_ORIGINS", "").strip()
     if not existing_cors:
         os.environ["CORS_ORIGINS"] = default_cors
     else:
         origins = [o.strip() for o in existing_cors.split(",") if o.strip()]
-        for needed in (https_origin, f"http://{connect_host}:{frontend_port}"):
+        for needed in (https_origin, detected_https_origin, localhost_https_origin):
             if needed not in origins:
                 origins.append(needed)
         os.environ["CORS_ORIGINS"] = ",".join(origins)
@@ -260,14 +268,12 @@ def _terminate_process_tree(proc: subprocess.Popen[bytes] | None) -> None:
             proc.kill()
 
 
-def _ensure_tls_certificate(host_ip: str) -> tuple[Path, Path, bool]:
+def _ensure_tls_certificate(host_ip: str, extra_ips: list[str] | None = None) -> tuple[Path, Path, bool]:
     """Ensure tls/fullchain.pem & tls/privkey.pem exist; auto-generate a self-signed cert if absent."""
     tls_dir = PROJECT_ROOT / "tls"
     tls_dir.mkdir(parents=True, exist_ok=True)
     cert_path = Path(os.environ.get("TLS_CERT_PATH") or (tls_dir / "fullchain.pem"))
     key_path = Path(os.environ.get("TLS_KEY_PATH") or (tls_dir / "privkey.pem"))
-    if cert_path.exists() and key_path.exists():
-        return cert_path, key_path, False
 
     from datetime import UTC, datetime, timedelta
     import ipaddress
@@ -277,19 +283,43 @@ def _ensure_tls_certificate(host_ip: str) -> tuple[Path, Path, bool]:
     from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
 
+    candidate_hosts = list(dict.fromkeys([h for h in [host_ip, *(extra_ips or [])] if h and h not in ("0.0.0.0", "::")]))
+
+    if cert_path.exists() and key_path.exists():
+        # Preserve official CA certificates untouched; only refresh our own auto-generated self-signed cert if LAN IP changed.
+        try:
+            existing = x509.load_pem_x509_certificate(cert_path.read_bytes())
+            is_self_signed_auto = existing.issuer == existing.subject and any(
+                attr.value == "AgroDairy Docs" for attr in existing.issuer.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
+            )
+            if not is_self_signed_auto:
+                return cert_path, key_path, False
+            san = existing.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            existing_ips = {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
+            existing_dns = set(san.get_values_for_type(x509.DNSName))
+            if all((h in existing_ips or h in existing_dns) for h in candidate_hosts):
+                return cert_path, key_path, False
+        except Exception:
+            return cert_path, key_path, False
+
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = issuer = x509.Name([
         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "AgroDairy Docs"),
-        x509.NameAttribute(NameOID.COMMON_NAME, host_ip),
+        x509.NameAttribute(NameOID.COMMON_NAME, candidate_hosts[0] if candidate_hosts else "localhost"),
     ])
     san_entries: list[x509.GeneralName] = [
         x509.DNSName("localhost"),
         x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
     ]
-    try:
-        san_entries.append(x509.IPAddress(ipaddress.ip_address(host_ip)))
-    except ValueError:
-        san_entries.append(x509.DNSName(host_ip))
+    seen_san: set[str] = {"localhost", "127.0.0.1"}
+    for h in candidate_hosts:
+        if h in seen_san:
+            continue
+        seen_san.add(h)
+        try:
+            san_entries.append(x509.IPAddress(ipaddress.ip_address(h)))
+        except ValueError:
+            san_entries.append(x509.DNSName(h))
 
     now = datetime.now(UTC)
     cert = (
@@ -355,6 +385,52 @@ def _start_https_proxy(
     return proc
 
 
+def _frontend_build_needed() -> bool:
+    standalone_server = FRONTEND_DIR / ".next" / "standalone" / "server.js"
+    build_id = FRONTEND_DIR / ".next" / "BUILD_ID"
+    if not standalone_server.exists() or not build_id.exists():
+        return True
+    try:
+        build_mtime = build_id.stat().st_mtime
+    except OSError:
+        return True
+    watch_files = [
+        FRONTEND_DIR / "package.json",
+        FRONTEND_DIR / "next.config.ts",
+        FRONTEND_DIR / "tailwind.config.ts",
+    ]
+    for f in watch_files:
+        if f.exists() and f.stat().st_mtime > build_mtime:
+            return True
+    for folder in ("src", "messages", "public"):
+        base = FRONTEND_DIR / folder
+        if not base.exists():
+            continue
+        for item in base.rglob("*"):
+            if item.is_file():
+                try:
+                    if item.stat().st_mtime > build_mtime:
+                        return True
+                except OSError:
+                    pass
+    return False
+
+
+def _sync_standalone_assets() -> None:
+    standalone_dir = FRONTEND_DIR / ".next" / "standalone"
+    pairs = [
+        (FRONTEND_DIR / ".next" / "static", standalone_dir / ".next" / "static"),
+        (FRONTEND_DIR / "public", standalone_dir / "public"),
+        (FRONTEND_DIR / "messages", standalone_dir / "messages"),
+    ]
+    for src, dst in pairs:
+        if not src.exists():
+            continue
+        if dst.exists():
+            shutil.rmtree(dst, ignore_errors=True)
+        shutil.copytree(src, dst)
+
+
 def _start_frontend(bind_host: str, backend_port: int, frontend_port: int) -> subprocess.Popen[bytes] | None:
     if os.environ.get("START_FRONTEND", "true").lower() in ("0", "false", "no"):
         return None
@@ -393,14 +469,46 @@ def _start_frontend(bind_host: str, backend_port: int, frontend_port: int) -> su
             print("[WARN] npm install failed — starting Backend API only.")
             return None
 
-    # If a production build (.next/standalone) exists, clear .next so `next dev` does not throw 500 errors.
+    fe_mode = os.environ.get("FRONTEND_MODE", "").strip().lower()
+    if not fe_mode:
+        fe_mode = "production" if os.environ.get("ENVIRONMENT", "development").lower() == "production" else "development"
+
+    node_bin = _find_node_bin()
+    if fe_mode == "production" and node_bin:
+        if _frontend_build_needed():
+            print("[FRONTEND] Building optimized production bundle (one-time per source change)...")
+            build_env = env.copy()
+            build_env["NODE_ENV"] = "production"
+            build_res = subprocess.run([npm_bin, "run", "build"], cwd=str(FRONTEND_DIR), env=build_env, check=False)
+            if build_res.returncode != 0:
+                print("[WARN] Production build failed — falling back to Next.js dev mode.")
+                fe_mode = "development"
+            else:
+                _sync_standalone_assets()
+        else:
+            # Ensure standalone static assets are in place even after partial cleanup.
+            if not (FRONTEND_DIR / ".next" / "standalone" / ".next" / "static").exists():
+                _sync_standalone_assets()
+
+    if fe_mode == "production" and node_bin and (FRONTEND_DIR / ".next" / "standalone" / "server.js").exists():
+        prod_env = env.copy()
+        prod_env["NODE_ENV"] = "production"
+        standalone_dir = FRONTEND_DIR / ".next" / "standalone"
+        print(f"[FRONTEND] Starting Next.js (production standalone) -> http://{bind_host}:{frontend_port}")
+        proc = subprocess.Popen(
+            [node_bin, "server.js"],
+            cwd=str(standalone_dir),
+            env=prod_env,
+        )
+        atexit.register(_terminate_process_tree, proc)
+        return proc
+
+    # Development mode: clear production standalone output so `next dev` does not conflict.
     if (FRONTEND_DIR / ".next" / "standalone").exists():
         shutil.rmtree(FRONTEND_DIR / ".next", ignore_errors=True)
 
-    print(f"[FRONTEND] Starting Next.js -> http://{bind_host}:{frontend_port}")
-    cmd = [npm_bin, "run", "dev", "--", "-p", str(frontend_port)]
-    if bind_host not in ("127.0.0.1", "localhost"):
-        cmd.extend(["-H", bind_host])
+    print(f"[FRONTEND] Starting Next.js (dev turbopack) -> http://{bind_host}:{frontend_port}")
+    cmd = [npm_bin, "run", "dev", "--", "--turbopack", "-p", str(frontend_port), "-H", bind_host]
     proc = subprocess.Popen(
         cmd,
         cwd=str(FRONTEND_DIR),
@@ -450,15 +558,17 @@ def main() -> None:
 
     https_proc: subprocess.Popen[bytes] | None = None
     if use_https:
-        cert_path, key_path, was_generated = _ensure_tls_certificate(host)
+        detected_ip = _detect_local_ip()
+        cert_path, key_path, was_generated = _ensure_tls_certificate(host, extra_ips=[detected_ip])
         if was_generated:
             print(f"[TLS] Generated temporary self-signed certificate -> {cert_path}")
             print("[TLS] To use an official CA certificate, replace tls/fullchain.pem and tls/privkey.pem.")
         else:
             print(f"[TLS] Loaded certificate -> {cert_path}")
-        # Bind Next.js & Backend internally on 127.0.0.1; expose HTTPS publicly on 0.0.0.0:443 (all interfaces).
+        # Bind Next.js on localhost (loopback-only, matches Next.js middleware URL) & Backend on 127.0.0.1;
+        # expose HTTP(80)->HTTPS(443) publicly on 0.0.0.0.
         https_bind = os.environ.get("BIND_HOST", "0.0.0.0")
-        frontend_proc = _start_frontend(bind_host="127.0.0.1", backend_port=port, frontend_port=frontend_port)
+        frontend_proc = _start_frontend(bind_host="localhost", backend_port=port, frontend_port=frontend_port)
         https_proc = _start_https_proxy(
             bind_host=https_bind,
             https_port=https_port,
@@ -468,7 +578,8 @@ def main() -> None:
             cert_path=cert_path,
             key_path=key_path,
         )
-        print(f"[HTTPS] Access URLs -> https://{host}  |  https://localhost")
+        urls = list(dict.fromkeys([f"https://{detected_ip}", f"https://{host}", "https://localhost"]))
+        print(f"[HTTPS] Access URLs -> {'  |  '.join(urls)}  (port {http_port} redirects to {https_port} with HSTS)")
         backend_bind_host = "127.0.0.1"
     else:
         frontend_proc = _start_frontend(bind_host=host, backend_port=port, frontend_port=frontend_port)

@@ -84,8 +84,13 @@ export default function DocumentsPage() {
                   <tr key={doc.id} className="hover:bg-slate-50/70">
                     <td className="px-5 py-3.5 font-medium text-slate-900">
                       <div className="flex items-center gap-2">
-                        <FileText className="h-4 w-4 text-brand-600" />
+                        <FileText className="h-4 w-4 shrink-0 text-brand-600" />
                         <span className="max-w-xs truncate">{doc.display_name}</span>
+                        {doc.save_to_storage && doc.file_available && (
+                          <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                            {t("savedBadge")}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-5 py-3.5">
@@ -100,12 +105,9 @@ export default function DocumentsPage() {
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <div className="inline-flex items-center gap-2">
-                        {doc.file_available ? (
+                        {doc.save_to_storage && doc.file_available ? (
                           <a
                             href={documentDownloadUrl(doc.id)}
-                            onClick={() => {
-                              setTimeout(() => void load(), 1200);
-                            }}
                             className="inline-flex items-center gap-1 rounded-lg bg-brand-50 px-3 py-1.5 text-xs font-semibold text-brand-700 hover:bg-brand-100"
                           >
                             <Download className="h-3.5 w-3.5" />

@@ -164,6 +164,7 @@ async def _stage_and_enqueue(
     output_name: str,
     params: dict[str, Any],
     pdf_password: str = "",
+    save_to_storage: bool = False,
 ) -> JobOut:
     _enforce_tool_cooldown(current_user.id)
     runtime = get_runtime_settings(db)
@@ -223,7 +224,7 @@ async def _stage_and_enqueue(
         tool=tool,
         input_paths=saved_paths,
         output_display_name=sanitize_display_filename(output_name),
-        params=params,
+        params={**params, "save_to_storage": save_to_storage},
     )
 
     active, _ = get_system_concurrency_snapshot()
@@ -431,6 +432,7 @@ async def tool_merge(
     output_name: str = Form(default="merged.pdf"),
     page_plan_json: str = Form(default=""),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -459,6 +461,7 @@ async def tool_merge(
         output_name=output_name,
         params={"page_plan": page_plan},
         pdf_password=pdf_password,
+        save_to_storage=save_to_storage,
     )
 
 
@@ -469,6 +472,7 @@ async def tool_split(
     mode: str = Form(default="range"),
     ranges: str = Form(default=""),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -487,6 +491,7 @@ async def tool_split(
         output_name=out,
         params={"mode": mode, "ranges": ranges},
         pdf_password=pdf_password,
+        save_to_storage=save_to_storage,
     )
 
 
@@ -753,6 +758,7 @@ async def tool_organize(
     overlay_images: list[UploadFile] = File(default=[]),
     overlay_keys_json: str = Form(default="[]"),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -835,6 +841,7 @@ async def tool_organize(
             "operations": operations,
             "global_options": global_options,
             "image_map": image_map,
+            "save_to_storage": save_to_storage,
         },
     )
     active, _ = get_system_concurrency_snapshot()
@@ -860,6 +867,7 @@ async def tool_images_to_pdf(
     request: Request,
     files: list[UploadFile] = File(...),
     output_name: str = Form(default="images.pdf"),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -875,6 +883,7 @@ async def tool_images_to_pdf(
         allow_encrypted=False,
         output_name=output_name,
         params={},
+        save_to_storage=save_to_storage,
     )
 
 
@@ -885,6 +894,7 @@ async def tool_pdf_to_images(
     image_format: str = Form(default="png"),
     dpi: int = Form(default=150),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -902,6 +912,7 @@ async def tool_pdf_to_images(
         output_name=f"{stem}_images.zip",
         params={"image_format": image_format, "dpi": dpi},
         pdf_password=pdf_password,
+        save_to_storage=save_to_storage,
     )
 
 
@@ -913,6 +924,7 @@ async def tool_protect(
     owner_password: str | None = Form(default=None),
     allow_print: bool = Form(default=True),
     allow_copy: bool = Form(default=False),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -934,6 +946,7 @@ async def tool_protect(
             "allow_print": allow_print,
             "allow_copy": allow_copy,
         },
+        save_to_storage=save_to_storage,
     )
 
 
@@ -942,6 +955,7 @@ async def tool_unlock(
     request: Request,
     file: UploadFile = File(...),
     password: str = Form(...),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -956,6 +970,7 @@ async def tool_unlock(
         allow_encrypted=True,
         output_name=f"{stem}_unlocked.pdf",
         params={"password": password},
+        save_to_storage=save_to_storage,
     )
 
 
@@ -963,6 +978,7 @@ async def tool_unlock(
 async def tool_office_to_pdf(
     request: Request,
     file: UploadFile = File(...),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -977,6 +993,7 @@ async def tool_office_to_pdf(
         allow_encrypted=False,
         output_name=f"{stem}.pdf",
         params={},
+        save_to_storage=save_to_storage,
     )
 
 
@@ -988,6 +1005,7 @@ async def tool_ocr(
     output_mode: str = Form(default="pdf"),
     dpi: int = Form(default=200),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -1008,6 +1026,7 @@ async def tool_ocr(
         output_name=out,
         params={"lang": lang, "output_mode": output_mode, "dpi": dpi},
         pdf_password=pdf_password,
+        save_to_storage=save_to_storage,
     )
 
 
@@ -1017,6 +1036,7 @@ async def tool_sanitize(
     file: UploadFile = File(...),
     strip_annotations: bool = Form(default=True),
     pdf_password: str = Form(default=""),
+    save_to_storage: bool = Form(default=False),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> JobOut:
@@ -1034,4 +1054,5 @@ async def tool_sanitize(
         output_name=out,
         params={"strip_annotations": strip_annotations},
         pdf_password=pdf_password,
+        save_to_storage=save_to_storage,
     )

@@ -20,6 +20,21 @@ const HTTP_PORT = Number(process.env.HTTP_PORT || "80");
 const FRONTEND_PORT = Number(process.env.FRONTEND_PORT || "3000");
 const BACKEND_PORT = Number(process.env.PORT || "8000");
 const INTERNAL_HOST = "127.0.0.1";
+const FRONTEND_HOST = "localhost";
+
+const backendAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+});
+
+const frontendAgent = new http.Agent({
+  keepAlive: true,
+  keepAliveMsecs: 30000,
+  maxSockets: 64,
+  maxFreeSockets: 16,
+});
 
 const CERT_PATH = process.env.TLS_CERT_PATH || path.join(PROJECT_ROOT, "tls", "fullchain.pem");
 const KEY_PATH = process.env.TLS_KEY_PATH || path.join(PROJECT_ROOT, "tls", "privkey.pem");
@@ -61,7 +76,7 @@ const httpsServer = https.createServer(tlsOptions, (req, res) => {
       }
     : {
         ...req.headers,
-        host: `${INTERNAL_HOST}:${FRONTEND_PORT}`,
+        host: `localhost:${FRONTEND_PORT}`,
       };
   if (!isApi) {
     delete headers["x-forwarded-proto"];
@@ -71,17 +86,21 @@ const httpsServer = https.createServer(tlsOptions, (req, res) => {
 
   const proxyReq = http.request(
     {
-      hostname: INTERNAL_HOST,
+      hostname: isApi ? INTERNAL_HOST : FRONTEND_HOST,
       port: targetPort,
       path: req.url,
       method: req.method,
       headers,
+      agent: isApi ? backendAgent : frontendAgent,
     },
     (proxyRes) => {
       const outHeaders = {
         ...proxyRes.headers,
         "strict-transport-security": "max-age=31536000; includeSubDomains",
       };
+      if (req.url && req.url.startsWith("/_next/static/") && !outHeaders["cache-control"]) {
+        outHeaders["cache-control"] = "public, max-age=31536000, immutable";
+      }
       // Rewrite internal Next.js / FastAPI redirect Location headers back to public HTTPS host
       if (typeof outHeaders.location === "string") {
         outHeaders.location = outHeaders.location.replace(
@@ -106,8 +125,10 @@ const httpsServer = https.createServer(tlsOptions, (req, res) => {
 
 // Support WebSocket upgrades (Next.js dev HMR)
 httpsServer.on("upgrade", (req, socket, head) => {
+  const isApi = Boolean(req.url && req.url.startsWith("/api/"));
   const targetPort = getTargetPort(req.url || "/");
-  const upstream = net.connect(targetPort, INTERNAL_HOST, () => {
+  const targetHost = isApi ? INTERNAL_HOST : FRONTEND_HOST;
+  const upstream = net.connect(targetPort, targetHost, () => {
     const rawHeaders = Object.entries(req.headers)
       .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`)
       .join("\r\n");
@@ -130,12 +151,15 @@ httpsServer.listen(HTTPS_PORT, BIND_HOST, () => {
   console.log(`[HTTPS] AgroDairy Docs ready -> https://${BIND_HOST}${displayPort}`);
 });
 
-// Optional HTTP (port 80) -> HTTPS (port 443) automatic redirect
+// HTTP (port 80) -> Permanent redirect to HTTPS (port 443); HSTS is enforced on port 443 responses (RFC 6797)
 if (HTTP_PORT > 0 && HTTP_PORT !== HTTPS_PORT) {
   const redirectServer = http.createServer((req, res) => {
-    const hostOnly = (req.headers.host || BIND_HOST).split(":")[0];
+    const fallbackHost = BIND_HOST === "0.0.0.0" || BIND_HOST === "::" ? "localhost" : BIND_HOST;
+    const hostOnly = (req.headers.host || fallbackHost).split(":")[0];
     const portSuffix = HTTPS_PORT === 443 ? "" : `:${HTTPS_PORT}`;
-    res.writeHead(301, { Location: `https://${hostOnly}${portSuffix}${req.url || "/"}` });
+    res.writeHead(301, {
+      Location: `https://${hostOnly}${portSuffix}${req.url || "/"}`,
+    });
     res.end();
   });
   redirectServer.on("error", (err) => {

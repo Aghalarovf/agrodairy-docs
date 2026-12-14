@@ -41,6 +41,7 @@ export interface DocumentOut {
   page_count: number | null;
   created_at: string;
   expires_at: string;
+  save_to_storage?: boolean;
   file_available?: boolean;
 }
 

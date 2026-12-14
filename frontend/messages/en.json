@@ -158,7 +158,9 @@
     "previewSearchNoMatches": "No matches",
     "modeSanitize": "Sanitize Metadata",
     "modeEditor": "PDF Editor",
-    "modeOcr": "OCR (Text Recognition)"
+    "modeOcr": "OCR (Text Recognition)",
+    "saveToStorageLabel": "Save to storage",
+    "saveToStorageHint": "When enabled, the output file is kept in My Recent Documents for repeated downloads."
   },
   "editor": {
     "loadingSession": "Preparing PDF pages for editor...",
@@ -217,7 +219,7 @@
   },
   "documents": {
     "heading": "My Recent Documents",
-    "subheading": "Metadata history of your processed files (PDF contents are not retained on the server — automatically purged after download).",
+    "subheading": "History of your processed files. Files with \"Save to storage\" enabled stay downloadable here; others are purged after download.",
     "storageUsage": "Storage usage",
     "empty": "You have no processed documents yet.",
     "name": "Document",
@@ -228,7 +230,8 @@
     "actions": "Actions",
     "download": "Download",
     "delete": "Delete",
-    "metadataOnly": "Metadata only"
+    "metadataOnly": "Metadata only",
+    "savedBadge": "Saved"
   },
   "transfers": {
     "heading": "Secure Internal File Transfer",

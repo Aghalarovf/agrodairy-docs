@@ -21,16 +21,38 @@ _STALE_JOB_DIR_TTL_SECONDS = 600   # 10 minutes
 
 
 def purge_ephemeral_document_files(max_age_seconds: int = _EPHEMERAL_DOC_TTL_SECONDS) -> int:
-    """Delete processed output file binaries older than max_age_seconds while preserving DB metadata."""
+    """Delete ephemeral processed output file binaries older than max_age_seconds while preserving saved files and DB metadata."""
     removed_files = 0
     now_ts = time.time()
     cutoff = now_ts - max_age_seconds
+
+    protected_paths = set()
+    now_dt = datetime.now(UTC)
+    db = SessionLocal()
+    try:
+        saved_docs = list(
+            db.scalars(
+                select(Document).where(
+                    Document.save_to_storage.is_(True),
+                    Document.expires_at >= now_dt,
+                )
+            )
+        )
+        for doc in saved_docs:
+            try:
+                protected_paths.add(resolve_user_document_path(doc.owner_id, doc.stored_filename).resolve())
+            except Exception:
+                pass
+    finally:
+        db.close()
 
     docs_dir = get_settings().documents_dir
     if docs_dir.exists():
         for item in docs_dir.rglob("*"):
             try:
                 if item.is_file() and item.stat().st_mtime < cutoff:
+                    if item.resolve() in protected_paths:
+                        continue
                     item.unlink(missing_ok=True)
                     removed_files += 1
             except Exception:

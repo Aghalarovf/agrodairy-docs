@@ -13,6 +13,7 @@ class DocumentOut(BaseModel):
     page_count: int | None
     created_at: datetime
     expires_at: datetime
+    save_to_storage: bool = False
     file_available: bool = False
 
     model_config = {"from_attributes": True}

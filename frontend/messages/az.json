@@ -158,7 +158,9 @@
     "previewSearchNoMatches": "Tapılmadı",
     "modeSanitize": "Metadata Təmizlə",
     "modeEditor": "PDF Redaktor",
-    "modeOcr": "OCR (Mətn Tanıma)"
+    "modeOcr": "OCR (Mətn Tanıma)",
+    "saveToStorageLabel": "Yaddaşda saxla",
+    "saveToStorageHint": "Aktiv edilsə, nəticə faylı «Son sənədlərim» bölməsində saxlanılacaq və yenidən yüklənə biləcək."
   },
   "editor": {
     "loadingSession": "PDF səhifələri redaktor üçün hazırlanır...",
@@ -217,7 +219,7 @@
   },
   "documents": {
     "heading": "Son sənədlərim",
-    "subheading": "Emal etdiyiniz faylların metadata tarixçəsi (PDF tərkibi serverdə saxlanılmır — yüklədikdən sonra avtomatik silinir).",
+    "subheading": "Emal etdiyiniz faylların tarixçəsi. «Yaddaşda saxla» seçilən faylları buradan təkrar yükləyə bilərsiniz; digərləri endirildikdən sonra silinir.",
     "storageUsage": "Yaddaş istifadəsi",
     "empty": "Hələ emal olunmuş sənədiniz yoxdur.",
     "name": "Sənəd adı",
@@ -228,7 +230,8 @@
     "actions": "Əməliyyat",
     "download": "Yüklə",
     "delete": "Sil",
-    "metadataOnly": "Yalnız metadata"
+    "metadataOnly": "Yalnız metadata",
+    "savedBadge": "Yaddaşda"
   },
   "transfers": {
     "heading": "Təhlükəsiz Daxili Fayl Transferi",

@@ -164,12 +164,53 @@ def test_full_api_security_and_flows(tmp_path: Path, monkeypatch) -> None:
             time.sleep(0.1)
         assert sj["status"] == "completed", sj
 
-        # Documents list + download + delete
+        # Documents list + download + ephemeral purge (default save_to_storage=False)
         docs = client.get("/api/v1/documents").json()
         assert len(docs["items"]) >= 3
+        merged_item = next(item for item in docs["items"] if item["id"] == doc_id)
+        assert merged_item["save_to_storage"] is False
+        assert merged_item["file_available"] is False
         dl = client.get(f"/api/v1/documents/{doc_id}/download")
         assert dl.status_code == 200
         assert dl.content.startswith(b"%PDF-")
+        # Default ephemeral document is purged after first download
+        assert client.get(f"/api/v1/documents/{doc_id}/download").status_code == 404
+
+        # Opt-in save_to_storage=True: persists across downloads and ephemeral cleanup
+        saved_resp = client.post(
+            "/api/v1/tools/split",
+            headers={"X-CSRF-Token": csrf},
+            data={"mode": "range", "ranges": "1", "save_to_storage": "true"},
+            files={"file": ("p1.pdf", p1.read_bytes(), "application/pdf")},
+        )
+        assert saved_resp.status_code == 202
+        saved_job_id = saved_resp.json()["id"]
+        for _ in range(40):
+            sj2 = client.get(f"/api/v1/jobs/{saved_job_id}").json()
+            if sj2["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.1)
+        assert sj2["status"] == "completed", sj2
+        saved_doc_id = sj2["output_document_id"]
+        assert saved_doc_id
+
+        # First download does NOT purge saved document
+        dl1 = client.get(f"/api/v1/documents/{saved_doc_id}/download")
+        assert dl1.status_code == 200
+        assert dl1.content.startswith(b"%PDF-")
+
+        # Ephemeral cleanup does NOT delete saved document
+        from app.workers.cleanup_tasks import purge_ephemeral_document_files
+        purge_ephemeral_document_files(max_age_seconds=-60)
+
+        # Second download still succeeds and documents list marks it saved & available
+        dl2 = client.get(f"/api/v1/documents/{saved_doc_id}/download")
+        assert dl2.status_code == 200
+        assert dl2.content.startswith(b"%PDF-")
+        docs_after = client.get("/api/v1/documents").json()
+        saved_item = next(item for item in docs_after["items"] if item["id"] == saved_doc_id)
+        assert saved_item["save_to_storage"] is True
+        assert saved_item["file_available"] is True
 
         # Secure File Transfer: create (1-time + password) -> verify -> download -> burned!
         img_path = tmp_path / "big.png"

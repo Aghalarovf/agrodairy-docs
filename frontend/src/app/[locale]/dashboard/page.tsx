@@ -10,15 +10,20 @@ import {
   X,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { AnimatedToolIcon, DashboardToolId } from "@/components/dashboard/AnimatedToolIcon";
 import { AppShell } from "@/components/layout/AppShell";
-import { StagedFilePreviewPanel } from "@/components/pdf/StagedFilePreviewPanel";
 import { useAuth } from "@/context/AuthContext";
 import { useStagedFiles } from "@/context/StagedFilesContext";
 import { formatBytes } from "@/lib/api";
+
+const StagedFilePreviewPanel = dynamic(
+  () => import("@/components/pdf/StagedFilePreviewPanel").then((mod) => mod.StagedFilePreviewPanel),
+  { ssr: false }
+);
 
 const TOOL_CARDS: readonly {
   id: DashboardToolId;

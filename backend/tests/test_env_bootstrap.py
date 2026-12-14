@@ -35,7 +35,11 @@ def test_ensure_root_env_creates_complete_config(tmp_path: Path) -> None:
 
     values = _parse_env(env_file)
     assert values["HOST"]
-    assert values["BIND_HOST"] == values["HOST"]
+    assert values["BIND_HOST"] == "0.0.0.0"
+    assert values["HTTP_PORT"] == "80"
+    assert values["HTTPS_PORT"] == "443"
+    assert values["USE_HTTPS"] == "true"
+    assert values["COOKIE_SECURE"] == "true"
     assert values["PORT"] == "8000"
     assert values["FRONTEND_PORT"] == "3000"
     assert len(values["SECRET_KEY"]) == 64

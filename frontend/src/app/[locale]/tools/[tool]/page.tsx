@@ -9,6 +9,7 @@ import {
   FileImage,
   FileOutput,
   GripVertical,
+  HardDrive,
   Loader2,
   Lock,
   Plus,
@@ -20,6 +21,7 @@ import {
   Unlock,
 } from "lucide-react";
 import { useLocale, useTranslations } from "next-intl";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import React, { useEffect, useRef, useState } from "react";
@@ -27,11 +29,22 @@ import React, { useEffect, useRef, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { DropzoneAcceptMode, FileDropzone } from "@/components/pdf/FileDropzone";
 import { JobStatusCard } from "@/components/pdf/JobStatusCard";
-import { PdfEditorStudio } from "@/components/pdf/PdfEditorStudio";
 import { ResultPreviewPanel } from "@/components/pdf/ResultPreviewPanel";
 import { useStagedFiles } from "@/context/StagedFilesContext";
 import { ApiError, apiRequest } from "@/lib/api";
 import type { InspectedPdfItem, JobOut } from "@/lib/types";
+
+const PdfEditorStudio = dynamic(
+  () => import("@/components/pdf/PdfEditorStudio").then((mod) => mod.PdfEditorStudio),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex min-h-[360px] items-center justify-center rounded-2xl border border-slate-200 bg-white shadow-sm">
+        <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
+      </div>
+    ),
+  }
+);
 
 const VALID_TOOLS = new Set([
   "merge",
@@ -117,6 +130,7 @@ export default function ToolWorkspacePage() {
   const [ocrOutputMode, setOcrOutputMode] = useState<"pdf" | "txt">("pdf");
   const [ocrDpi, setOcrDpi] = useState(200);
   const [stripAnnotations, setStripAnnotations] = useState(true);
+  const [saveToStorage, setSaveToStorage] = useState(false);
   const [organizeRows, setOrganizeRows] = useState<OrganizeRow[]>([
     { page: 1, rotate: 0 },
     { page: 2, rotate: 90 },
@@ -267,6 +281,7 @@ export default function ToolWorkspacePage() {
     setPdfPassword("");
     setSourcePdfPassword("");
     setHasEncryptedPdf(false);
+    setSaveToStorage(false);
     setError(null);
     setJob(null);
     setFiles(getMatchingFiles(acceptModeForTool(next), false));
@@ -277,6 +292,7 @@ export default function ToolWorkspacePage() {
     setEditorMode(next);
     setSourcePdfPassword("");
     setHasEncryptedPdf(false);
+    setSaveToStorage(false);
     setError(null);
     setJob(null);
     if (next === "ocr") {
@@ -287,6 +303,7 @@ export default function ToolWorkspacePage() {
   function switchImagesMode(next: "images-to-pdf" | "pdf-to-images") {
     if (next === imagesMode) return;
     setImagesMode(next);
+    setSaveToStorage(false);
     setError(null);
     setJob(null);
     setFiles(getMatchingFiles(acceptModeForTool(next), next === "images-to-pdf"));
@@ -373,6 +390,8 @@ export default function ToolWorkspacePage() {
       if (!isPasswordOwnMode && hasEncryptedPdf && sourcePdfPassword) {
         form.append("pdf_password", sourcePdfPassword);
       }
+
+      form.append("save_to_storage", String(saveToStorage));
 
       const created = await apiRequest<JobOut>(`/tools/${effectiveTool}`, {
         method: "POST",
@@ -850,6 +869,40 @@ export default function ToolWorkspacePage() {
             </div>
 
             <div className="space-y-3 pt-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={saveToStorage}
+                onClick={() => setSaveToStorage((prev) => !prev)}
+                className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition ${
+                  saveToStorage
+                    ? "border-brand-300 bg-brand-50/70 text-brand-900"
+                    : "border-slate-200 bg-slate-50/60 text-slate-700 hover:border-slate-300 hover:bg-slate-50"
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <HardDrive
+                    className={`h-4 w-4 shrink-0 ${saveToStorage ? "text-brand-600" : "text-slate-400"}`}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold">{t("saveToStorageLabel")}</div>
+                    <div className="text-[11px] text-slate-500">{t("saveToStorageHint")}</div>
+                  </div>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    saveToStorage ? "bg-brand-600" : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                      saveToStorage ? "translate-x-4" : "translate-x-1"
+                    }`}
+                  />
+                </span>
+              </button>
+
               {error && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700">
                   {error}

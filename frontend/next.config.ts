@@ -38,7 +38,11 @@ const backendInternalUrl = resolveBackendInternalUrl();
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  compress: true,
   poweredByHeader: false,
+  experimental: {
+    optimizePackageImports: ["lucide-react"],
+  },
   async rewrites() {
     if (process.env.NODE_ENV === "development" || process.env.ENABLE_NEXT_API_PROXY === "true") {
       return [

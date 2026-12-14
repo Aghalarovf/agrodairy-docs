@@ -106,7 +106,7 @@ def compute_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def enforce_user_quota(db: Session, user_id: str) -> None:
+def enforce_user_quota(db: Session, user_id: str, keep_document_id: str | None = None) -> None:
     runtime = get_runtime_settings(db)
     docs = list(
         db.scalars(
@@ -117,8 +117,24 @@ def enforce_user_quota(db: Session, user_id: str) -> None:
     )
     while docs and len(docs) > runtime.user_max_documents:
         oldest = docs.pop(0)
+        if keep_document_id and oldest.id == keep_document_id:
+            continue
         try:
             path = resolve_user_document_path(user_id, oldest.stored_filename)
+            path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        db.delete(oldest)
+
+    # Also enforce total byte storage quota across remaining stored files
+    while docs and get_user_storage_bytes(db, user_id) > runtime.user_max_storage_bytes:
+        oldest = docs.pop(0)
+        if keep_document_id and oldest.id == keep_document_id:
+            continue
+        try:
+            path = resolve_user_document_path(user_id, oldest.stored_filename)
+            if not path.exists():
+                continue
             path.unlink(missing_ok=True)
         except Exception:
             pass
@@ -136,6 +152,7 @@ def store_output_document(
     display_name: str,
     mime_type: str,
     page_count: int | None,
+    save_to_storage: bool = False,
 ) -> Document:
     runtime = get_runtime_settings(db)
     ext = source_path.suffix.lower() or ".pdf"
@@ -157,25 +174,32 @@ def store_output_document(
         size_bytes=size_bytes,
         page_count=page_count,
         sha256=sha256,
+        save_to_storage=save_to_storage,
         created_at=now,
         expires_at=now + timedelta(days=runtime.user_doc_retention_days),
     )
     db.add(doc)
     db.commit()
     db.refresh(doc)
-    enforce_user_quota(db, user_id)
+    enforce_user_quota(db, user_id, keep_document_id=doc.id)
     return doc
 
 
 def get_user_storage_bytes(db: Session, user_id: str) -> int:
-    user_dir = get_settings().documents_dir / user_id
-    if not user_dir.exists():
-        return 0
+    saved_docs = list(
+        db.scalars(
+            select(Document).where(
+                Document.owner_id == user_id,
+                Document.save_to_storage.is_(True),
+            )
+        )
+    )
     total = 0
-    for item in user_dir.iterdir():
+    for doc in saved_docs:
         try:
-            if item.is_file():
-                total += item.stat().st_size
+            path = resolve_user_document_path(user_id, doc.stored_filename)
+            if path.is_file():
+                total += path.stat().st_size
         except Exception:
             pass
     return total

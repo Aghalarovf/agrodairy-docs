@@ -8,6 +8,7 @@ import {
   Eraser,
   FilePlus2,
   GripVertical,
+  HardDrive,
   Highlighter,
   ImagePlus,
   Loader2,
@@ -137,6 +138,7 @@ export function PdfEditorStudio() {
   const [addPageNumbers, setAddPageNumbers] = useState(false);
 
   const [overlayFiles, setOverlayFiles] = useState<Record<string, File>>({});
+  const [saveToStorage, setSaveToStorage] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [job, setJob] = useState<JobOut | null>(null);
@@ -338,6 +340,7 @@ export function PdfEditorStudio() {
     setSession(null);
     setPages([]);
     setHistory([]);
+    setSaveToStorage(false);
     setSelectedAnnId(null);
     setInlineEditAnnId(null);
     setTextBlocksByPage({});
@@ -642,6 +645,7 @@ export function PdfEditorStudio() {
         }
       });
       form.append("overlay_keys_json", JSON.stringify(keysList));
+      form.append("save_to_storage", String(saveToStorage));
 
       const created = await apiRequest<JobOut>("/tools/organize", {
         method: "POST",
@@ -818,6 +822,33 @@ export function PdfEditorStudio() {
           >
             <Upload className="h-3.5 w-3.5" />
             {t("changeFile")}
+          </button>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={saveToStorage}
+            onClick={() => setSaveToStorage((prev) => !prev)}
+            title={tTools("saveToStorageHint")}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+              saveToStorage
+                ? "border-brand-300 bg-brand-50 text-brand-700"
+                : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            <HardDrive className={`h-3.5 w-3.5 ${saveToStorage ? "text-brand-600" : "text-slate-400"}`} />
+            <span>{tTools("saveToStorageLabel")}</span>
+            <span
+              aria-hidden="true"
+              className={`relative ml-0.5 inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                saveToStorage ? "bg-brand-600" : "bg-slate-300"
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
+                  saveToStorage ? "translate-x-3.5" : "translate-x-0.5"
+                }`}
+              />
+            </span>
           </button>
           <button
             type="button"

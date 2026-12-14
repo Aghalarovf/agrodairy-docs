@@ -12,7 +12,7 @@ from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.models.system_setting import SystemSetting
 
-_CACHE_TTL_SECONDS = 2.0
+_CACHE_TTL_SECONDS = 10.0
 FEEDBACK_EMAIL_KEY = "feedback_email"
 _EMAIL_RE = re.compile(r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$")
 _cache_lock = threading.Lock()

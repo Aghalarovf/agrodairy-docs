@@ -22,6 +22,8 @@ _cache_expires_at: float = 0.0
 RUNTIME_SETTING_SPECS: dict[str, tuple[int, int]] = {
     "max_global_concurrency": (1, 50),
     "max_user_concurrency": (1, 20),
+    "max_heavy_concurrency": (1, 20),
+    "max_heavy_user_concurrency": (1, 10),
     "max_upload_mb": (1, 500),
     "max_request_mb": (1, 1000),
     "max_pdf_pages": (1, 10000),
@@ -41,6 +43,8 @@ RUNTIME_SETTING_SPECS: dict[str, tuple[int, int]] = {
 class RuntimeSettings:
     max_global_concurrency: int
     max_user_concurrency: int
+    max_heavy_concurrency: int
+    max_heavy_user_concurrency: int
     max_upload_mb: int
     max_request_mb: int
     max_pdf_pages: int
@@ -107,6 +111,10 @@ def _build_runtime_settings(
     merged = dict(values)
     if merged["max_user_concurrency"] > merged["max_global_concurrency"]:
         merged["max_user_concurrency"] = merged["max_global_concurrency"]
+    if merged["max_heavy_concurrency"] > merged["max_global_concurrency"]:
+        merged["max_heavy_concurrency"] = merged["max_global_concurrency"]
+    if merged["max_heavy_user_concurrency"] > merged["max_heavy_concurrency"]:
+        merged["max_heavy_user_concurrency"] = merged["max_heavy_concurrency"]
     if merged["max_request_mb"] < merged["max_upload_mb"]:
         merged["max_request_mb"] = merged["max_upload_mb"]
     return RuntimeSettings(

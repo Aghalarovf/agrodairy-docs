@@ -16,6 +16,7 @@ import jwt
 from jwt.algorithms import RSAAlgorithm
 
 from app.core.config import get_settings
+from app.core.crypto import derive_subkey
 from app.models.user import UserRole
 
 _JWKS_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -58,6 +59,11 @@ def generate_pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+def _sso_state_key() -> bytes:
+    # F-26: Domain-separated key for Microsoft OIDC state cookies.
+    return derive_subkey(b"agrodairy-ms-sso-state-v1", b"microsoft-sso-state")
+
+
 def create_sso_state_cookie_value(
     *,
     state: str,
@@ -78,13 +84,13 @@ def create_sso_state_cookie_value(
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=_SSO_STATE_TTL_SECONDS)).timestamp()),
     }
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm)
+    return jwt.encode(payload, _sso_state_key(), algorithm=settings.jwt_algorithm)
 
 
 def decode_sso_state_cookie(token: str) -> dict[str, Any]:
     settings = get_settings()
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
+        payload = jwt.decode(token, _sso_state_key(), algorithms=[settings.jwt_algorithm])
     except jwt.InvalidTokenError as exc:
         raise MicrosoftSSOError("state_expired", "SSO session expired. Please try again.") from exc
     if payload.get("typ") != "ms_sso_state":

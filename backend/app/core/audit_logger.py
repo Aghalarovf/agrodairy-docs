@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -93,16 +94,59 @@ class AuditLogger:
             "error": _sanitize_str(error, 300),
             "meta": meta or {},
         }
-        line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         target = self._file_for_date(now.date())
 
+        # F-31: Tamper-evident SHA-256 hash chain across daily JSONL audit records.
         # O_APPEND writes under PIPE_BUF/page size are atomic across worker processes on POSIX.
         with _write_lock:
+            prev_hash = "0" * 64
+            if target.exists() and target.stat().st_size > 0:
+                for last_raw in _iter_lines_reversed(target):
+                    if last_raw.strip():
+                        try:
+                            prev_entry = json.loads(last_raw)
+                            prev_hash = str(prev_entry.get("entry_hash") or prev_hash)
+                        except json.JSONDecodeError:
+                            pass
+                        break
+            record["prev_hash"] = prev_hash
+            canonical = json.dumps(record, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+            record["entry_hash"] = hashlib.sha256(canonical).hexdigest()
+            line = (json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+
             fd = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o640)
             try:
                 os.write(fd, line)
             finally:
                 os.close(fd)
+
+    def verify_chain(self, day_str: str) -> tuple[bool, int]:
+        """Verify SHA-256 hash-chain integrity for a daily audit log file."""
+        target = self.resolve_log_file(day_str)
+        if not target.exists():
+            return True, 0
+        expected_prev = "0" * 64
+        checked = 0
+        with target.open("r", encoding="utf-8") as fh:
+            for raw in fh:
+                if not raw.strip():
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except json.JSONDecodeError:
+                    return False, checked
+                if entry.get("prev_hash") != expected_prev:
+                    return False, checked
+                stored_hash = entry.get("entry_hash")
+                if not stored_hash:
+                    return False, checked
+                payload = {k: v for k, v in entry.items() if k != "entry_hash"}
+                canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+                if hashlib.sha256(canonical).hexdigest() != stored_hash:
+                    return False, checked
+                expected_prev = str(stored_hash)
+                checked += 1
+        return True, checked
 
     def list_available_dates(self) -> list[str]:
         dates: list[str] = []

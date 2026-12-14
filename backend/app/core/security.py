@@ -8,9 +8,15 @@ from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatc
 import jwt
 
 from app.core.config import get_settings
+from app.core.crypto import derive_subkey
 from app.core.runtime_config import get_runtime_settings
 
 _hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=2)
+
+
+def _jwt_signing_key() -> bytes:
+    # F-26: Domain-separated signing key derived from SECRET_KEY.
+    return derive_subkey(b"agrodairy-jwt-access-v1", b"jwt-access-signing")
 
 
 def hash_password(password: str) -> str:
@@ -56,7 +62,7 @@ def create_access_token(subject: str, role: str, username: str) -> tuple[str, da
         "iat": int(now.timestamp()),
         "exp": int(expires.timestamp()),
     }
-    token = jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm)
+    token = jwt.encode(payload, _jwt_signing_key(), algorithm=settings.jwt_algorithm)
     return token, expires
 
 
@@ -64,7 +70,7 @@ def decode_access_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     payload = jwt.decode(
         token,
-        settings.secret_key,
+        _jwt_signing_key(),
         algorithms=[settings.jwt_algorithm],
         options={"require": ["sub", "role", "exp", "type"]},
     )

@@ -245,7 +245,7 @@
     "maxDownloads": "Download limit",
     "once": "1 time (deleted immediately after download)",
     "times": "{n} times",
-    "optionalPassword": "Optional password (min 4 chars)",
+    "optionalPassword": "Optional password (min 8 chars)",
     "requireAuth": "Require corporate login to download",
     "note": "Short note (optional)",
     "uploadBtn": "Encrypt & Create Link",

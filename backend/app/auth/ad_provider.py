@@ -30,6 +30,10 @@ def authenticate_ad(username: str, password: str) -> ADIdentity | None:
     settings = get_settings()
     if not settings.ad_enabled or not settings.ad_server_uri:
         raise ADUnavailableError("Active Directory integration is disabled")
+    # F-37: Refuse cleartext LDAP SIMPLE bind in production unless ldaps:// or StartTLS is enabled.
+    is_ldaps = settings.ad_server_uri.strip().lower().startswith("ldaps://")
+    if settings.environment == "production" and not (is_ldaps or settings.ad_use_tls):
+        raise ADUnavailableError("Cleartext LDAP bind is forbidden in production; enable AD_USE_TLS=true or use ldaps://")
     if not username or not password:
         return None
 

@@ -47,23 +47,24 @@ def _record_mem_login_failure(norm: str, window_seconds: int) -> None:
             _mem_attempts[norm] = (entry[0] + 1, entry[1])
 
 
-def check_login_rate_limit(identifier: str) -> tuple[bool, int]:
+def check_login_rate_limit(identifier: str, *, max_attempts_override: int | None = None) -> tuple[bool, int]:
     runtime = get_runtime_settings()
+    limit = max_attempts_override if max_attempts_override is not None else runtime.login_rate_limit_attempts
     norm = identifier.lower()
     if _use_memory_rl():
-        return _check_mem_login_rl(norm, runtime.login_rate_limit_attempts)
+        return _check_mem_login_rl(norm, limit)
 
     key = f"rl:login:{norm}"
     try:
         client = get_valkey()
         count = int(client.get(key) or 0)
-        if count >= runtime.login_rate_limit_attempts:
+        if count >= limit:
             ttl = max(1, int(client.ttl(key)))
             return False, ttl
         return True, 0
     except Exception:
         # F-08: Fall back to local in-memory limiter instead of failing open on Valkey error.
-        return _check_mem_login_rl(norm, runtime.login_rate_limit_attempts)
+        return _check_mem_login_rl(norm, limit)
 
 
 def record_login_failure(identifier: str) -> None:

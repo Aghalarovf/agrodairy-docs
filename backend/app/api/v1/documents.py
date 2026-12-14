@@ -28,6 +28,10 @@ from app.utils.storage import get_user_storage_bytes, resolve_user_document_path
 router = APIRouter(prefix="/documents", tags=["documents"])
 
 _MAX_PREVIEW_PAGES = 50
+_MAX_PREVIEW_IMAGE_BYTES = 25 * 1024 * 1024
+_MAX_ZIP_PREVIEW_ENTRY_BYTES = 25 * 1024 * 1024
+_MAX_TEXT_PREVIEW_BYTES = 16384
+_MAX_TEXT_SEARCH_BYTES = 200000
 _ZIP_PREVIEW_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".pdf")
 
 
@@ -131,7 +135,8 @@ def preview_document_meta(
         meta["preview_pages"] = 1
     elif doc.mime_type.startswith("text/plain"):
         meta["kind"] = "text"
-        meta["text_excerpt"] = file_path.read_text(encoding="utf-8", errors="replace")[:12000]
+        with file_path.open("rb") as fh:
+            meta["text_excerpt"] = fh.read(_MAX_TEXT_PREVIEW_BYTES).decode("utf-8", errors="replace")[:12000]
     elif doc.mime_type == "application/zip":
         meta["kind"] = "zip"
         with zipfile.ZipFile(file_path, "r") as zf:
@@ -178,7 +183,8 @@ def _search_document_sync(file_path: Path, mime_type: str, query: str) -> dict[s
                     }
                 )
     elif mime_type.startswith("text/plain"):
-        text = file_path.read_text(encoding="utf-8", errors="replace")[:200000]
+        with file_path.open("rb") as fh:
+            text = fh.read(_MAX_TEXT_SEARCH_BYTES).decode("utf-8", errors="replace")
         folded = text.casefold()
         count = folded.count(needle)
         if count > 0:
@@ -240,10 +246,16 @@ def preview_document_image(
         )
 
     if doc.mime_type.startswith("image/"):
+        if file_path.stat().st_size > _MAX_PREVIEW_IMAGE_BYTES:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Image too large for preview")
         return Response(
             content=file_path.read_bytes(),
             media_type=doc.mime_type,
-            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox",
+                "Cache-Control": "private, max-age=300",
+            },
         )
 
     if doc.mime_type == "application/zip":
@@ -254,6 +266,8 @@ def preview_document_image(
             if page - 1 >= len(previewable):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Preview item out of range")
             entry = previewable[page - 1]
+            if entry.file_size > _MAX_ZIP_PREVIEW_ENTRY_BYTES:
+                raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="Archive entry too large for preview")
             raw = zf.read(entry.filename)
             if entry.filename.lower().endswith(".pdf"):
                 png_bytes = _render_pdf_page_png(raw, 0)

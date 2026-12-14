@@ -245,7 +245,7 @@
     "maxDownloads": "Endirmə limiti",
     "once": "1 dəfə (endirilən kimi silinir)",
     "times": "{n} dəfə",
-    "optionalPassword": "Əlavə şifrə (istəyə bağlı, min 4 simvol)",
+    "optionalPassword": "Əlavə şifrə (istəyə bağlı, min 8 simvol)",
     "requireAuth": "Yalnız sistemə daxil olmuş şirkət əməkdaşları endirə bilsin",
     "note": "Qısa qeyd (istəyə bağlı)",
     "uploadBtn": "Şifrələ və Link Yarat",

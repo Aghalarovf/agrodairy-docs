@@ -4,6 +4,7 @@ import time
 from typing import Any
 
 from app.core.audit_logger import get_audit_logger
+from app.core.crypto import decrypt_ephemeral_secret
 from app.core.database import SessionLocal
 from app.models.job import Job, JobStatus
 from app.models.user import User
@@ -87,16 +88,21 @@ def execute_pdf_job(
             if not output_display_name.lower().endswith(".zip"):
                 output_display_name = Path(output_display_name).stem + ".zip"
         elif tool == "protect":
+            raw_owner = params.get("owner_password")
             page_count = protect_pdf(
                 paths[0],
                 raw_output,
-                user_password=str(params.get("user_password", "")),
-                owner_password=params.get("owner_password"),
+                user_password=decrypt_ephemeral_secret(str(params.get("user_password", "")), b"pdf-protect-user"),
+                owner_password=decrypt_ephemeral_secret(str(raw_owner), b"pdf-protect-owner") if raw_owner else None,
                 allow_print=bool(params.get("allow_print", True)),
                 allow_copy=bool(params.get("allow_copy", False)),
             )
         elif tool == "unlock":
-            page_count = unlock_pdf(paths[0], raw_output, password=str(params.get("password", "")))
+            page_count = unlock_pdf(
+                paths[0],
+                raw_output,
+                password=decrypt_ephemeral_secret(str(params.get("password", "")), b"pdf-unlock"),
+            )
         elif tool == "office_to_pdf":
             page_count = office_to_pdf(paths[0], raw_output)
         elif tool == "ocr":
@@ -159,12 +165,17 @@ def execute_pdf_job(
 
     except Exception as exc:
         duration_ms = int((time.monotonic() - started_monotonic) * 1000)
-        err_msg = str(exc)[:300]
+        raw_err = str(exc)[:300]
+        # F-28: Return safe validation errors to user; keep internal/filesystem traces in audit logs only.
+        if isinstance(exc, ValueError) and not any(tok in raw_err for tok in ("/app/", "\\", "Traceback")):
+            public_err = raw_err
+        else:
+            public_err = "Document processing failed. Please verify the file and try again."
         db.rollback()
         job = db.get(Job, job_id)
         if job:
             job.status = JobStatus.FAILED
-            job.error_message = err_msg
+            job.error_message = public_err
             job.completed_at = datetime.now(UTC)
             db.commit()
         audit.write(
@@ -180,9 +191,9 @@ def execute_pdf_job(
             input_files=job.input_file_count if job else len(input_paths),
             input_bytes=job.input_total_bytes if job else None,
             duration_ms=duration_ms,
-            error=err_msg,
+            error=raw_err,
         )
-        return {"status": "failed", "error": err_msg}
+        return {"status": "failed", "error": public_err}
     finally:
         cleanup_job_workdir(job_id)
         db.close()
@@ -198,7 +209,7 @@ def process_pdf_job(
     output_display_name: str,
     params: dict[str, Any],
 ) -> dict[str, Any]:
-    acquired = try_acquire_slot(job_id, user_id)
+    acquired = try_acquire_slot(job_id, user_id, tool=tool)
     if acquired <= 0:
         # Security (F-14): Bound slot-acquisition retries so deadlocks cannot loop forever.
         if self.request.retries >= 30:

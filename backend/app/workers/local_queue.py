@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 from app.core.runtime_config import get_runtime_settings
+from app.workers.concurrency import HEAVY_TOOLS
 
 
 @dataclass
@@ -22,6 +23,8 @@ class LocalConcurrencyQueue:
         self._lock = threading.Lock()
         self._active_global: set[str] = set()
         self._active_per_user: dict[str, set[str]] = {}
+        self._active_heavy: set[str] = set()
+        self._active_heavy_per_user: dict[str, set[str]] = {}
         self._pending: deque[_QueuedTask] = deque()
         self._cleanup_stop = threading.Event()
         self._cleanup_thread: threading.Thread | None = None
@@ -76,9 +79,23 @@ class LocalConcurrencyQueue:
                 scanned += 1
                 continue
 
+            is_heavy = candidate.tool in HEAVY_TOOLS
+            if is_heavy:
+                heavy_user_active = self._active_heavy_per_user.get(candidate.user_id, set())
+                if (
+                    len(self._active_heavy) >= runtime.max_heavy_concurrency
+                    or len(heavy_user_active) >= runtime.max_heavy_user_concurrency
+                ):
+                    self._pending.rotate(-1)
+                    scanned += 1
+                    continue
+
             self._pending.popleft()
             self._active_global.add(candidate.job_id)
             self._active_per_user.setdefault(candidate.user_id, set()).add(candidate.job_id)
+            if is_heavy:
+                self._active_heavy.add(candidate.job_id)
+                self._active_heavy_per_user.setdefault(candidate.user_id, set()).add(candidate.job_id)
             t = threading.Thread(target=self._run_task, args=(candidate,), daemon=True)
             t.start()
             scanned = 0
@@ -103,6 +120,12 @@ class LocalConcurrencyQueue:
                     user_set.discard(task.job_id)
                     if not user_set:
                         self._active_per_user.pop(task.user_id, None)
+                self._active_heavy.discard(task.job_id)
+                heavy_user_set = self._active_heavy_per_user.get(task.user_id)
+                if heavy_user_set:
+                    heavy_user_set.discard(task.job_id)
+                    if not heavy_user_set:
+                        self._active_heavy_per_user.pop(task.user_id, None)
                 self._drain_locked()
 
     def start_retention_scheduler(self) -> None:

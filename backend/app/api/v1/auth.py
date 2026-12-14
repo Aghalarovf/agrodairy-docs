@@ -95,7 +95,11 @@ def login(
 ) -> LoginResponse:
     ip = get_client_ip(request)
     rate_key = f"{ip}:{payload.username.strip().lower()}"
+    spray_key = f"spray:{ip}"
+    spray_limit = max(25, get_runtime_settings(db).login_rate_limit_attempts * 3)
     allowed, retry_after = check_login_rate_limit(rate_key)
+    if allowed:
+        allowed, retry_after = check_login_rate_limit(spray_key, max_attempts_override=spray_limit)
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -106,6 +110,7 @@ def login(
     user = authenticate_user(db, payload.username, payload.password)
     if not user:
         record_login_failure(rate_key)
+        record_login_failure(spray_key)
         audit.write(
             event="auth_login",
             status="failed",

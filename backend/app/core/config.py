@@ -51,8 +51,10 @@ class Settings(BaseSettings):
     initial_admin_password: str = ""
     initial_admin_fullname: str = "System Administrator"
 
-    max_global_concurrency: int = Field(default=10, ge=1, le=200)
-    max_user_concurrency: int = Field(default=5, ge=1, le=50)
+    max_global_concurrency: int = Field(default=16, ge=1, le=200)
+    max_user_concurrency: int = Field(default=6, ge=1, le=50)
+    max_heavy_concurrency: int = Field(default=3, ge=1, le=50)
+    max_heavy_user_concurrency: int = Field(default=2, ge=1, le=20)
     max_upload_mb: int = Field(default=50, ge=1, le=500)
     max_request_mb: int = Field(default=150, ge=1, le=1000)
     max_transfer_mb: int = Field(default=2048, ge=10, le=10240)

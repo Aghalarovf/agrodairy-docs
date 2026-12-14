@@ -605,3 +605,61 @@ def test_h2_direct_transfer_quota_and_editor_session_cap(tmp_path: Path) -> None
         uploads_dir = get_settings().uploads_dir
         user_sessions = [p for p in uploads_dir.iterdir() if p.is_dir() and p.name.startswith(f"editor_{me['id']}_")]
         assert len(user_sessions) <= 5
+
+
+def test_f13_f26_broker_secret_encryption_and_hkdf_domain_separation() -> None:
+    """F-13 & F-26: Broker PDF passwords must be encrypted and HKDF domain keys must be distinct."""
+    from app.core.crypto import decrypt_ephemeral_secret, derive_subkey, encrypt_ephemeral_secret
+
+    enc = encrypt_ephemeral_secret("TopSecretPdf!2026", b"pdf-protect-user")
+    assert enc.startswith("agd_enc1:")
+    assert "TopSecretPdf!2026" not in enc
+    assert decrypt_ephemeral_secret(enc, b"pdf-protect-user") == "TopSecretPdf!2026"
+
+    # Wrong AAD context must fail authentication
+    with pytest.raises(Exception):
+        decrypt_ephemeral_secret(enc, b"pdf-unlock")
+
+    k_jwt = derive_subkey(b"agrodairy-jwt-access-v1", b"jwt-access-signing")
+    k_sso = derive_subkey(b"agrodairy-ms-sso-state-v1", b"microsoft-sso-state")
+    k_kek = derive_subkey(b"agrodairy-utils-transfer-kek-v1", b"file-transfer-at-rest")
+    k_brk = derive_subkey(b"agrodairy-broker-params-v1", b"celery-ephemeral-secret")
+    assert len({k_jwt, k_sso, k_kek, k_brk}) == 4
+
+
+def test_f31_audit_logger_hash_chain_detects_tampering(tmp_path: Path) -> None:
+    """F-31: Audit log hash chain verifies intact logs and detects modified lines."""
+    from datetime import UTC, datetime
+    from app.core.audit_logger import AuditLogger
+
+    logger = AuditLogger(logs_dir=tmp_path, retention_days=14)
+    logger.write(event="auth_login", status="success", username="alice")
+    logger.write(event="pdf_process", status="success", username="alice", tool="merge")
+    day = datetime.now(UTC).date().isoformat()
+
+    ok, count = logger.verify_chain(day)
+    assert ok is True
+    assert count == 2
+
+    # Tamper with first entry username -> chain must fail verification
+    log_file = logger.resolve_log_file(day)
+    tampered = log_file.read_text(encoding="utf-8").replace('"alice"', '"mallory"', 1)
+    log_file.write_text(tampered, encoding="utf-8")
+    ok_after, _ = logger.verify_chain(day)
+    assert ok_after is False
+
+
+def test_f37_ad_refuses_cleartext_ldap_in_production(monkeypatch: pytest.MonkeyPatch) -> None:
+    """F-37: Production mode must refuse cleartext ldap:// SIMPLE bind when AD_USE_TLS=false."""
+    from app.auth.ad_provider import ADUnavailableError, authenticate_ad
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    monkeypatch.setenv("AD_ENABLED", "true")
+    monkeypatch.setenv("AD_SERVER_URI", "ldap://dc01.corp.local:389")
+    monkeypatch.setenv("AD_USE_TLS", "false")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ADUnavailableError, match="(?i)cleartext"):
+            authenticate_ad("jdoe", "Pass!2026")
+    finally:
+        get_settings.cache_clear()

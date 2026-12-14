@@ -1,3 +1,4 @@
+import base64
 from collections.abc import AsyncIterator, Iterator
 import hashlib
 from pathlib import Path
@@ -12,17 +13,46 @@ from app.core.config import get_settings
 
 _MAGIC = b"AGD1"
 _CHUNK_SIZE = 1024 * 1024
+_ENC_PARAM_PREFIX = "agd_enc1:"
 
 
-def _derive_kek() -> bytes:
+def derive_subkey(salt: bytes, info: bytes, length: int = 32) -> bytes:
+    """F-26: Derive an independent domain-separated key from SECRET_KEY via HKDF-SHA256."""
     secret = get_settings().secret_key.encode("utf-8")
     hkdf = HKDF(
         algorithm=hashes.SHA256(),
-        length=32,
-        salt=b"agrodairy-utils-transfer-kek-v1",
-        info=b"file-transfer-at-rest",
+        length=length,
+        salt=salt,
+        info=info,
     )
     return hkdf.derive(secret)
+
+
+def _derive_kek() -> bytes:
+    return derive_subkey(b"agrodairy-utils-transfer-kek-v1", b"file-transfer-at-rest")
+
+
+def encrypt_ephemeral_secret(plaintext: str, aad: bytes = b"broker-param") -> str:
+    """F-13: Encrypt sensitive transient parameters (e.g. PDF passwords) before enqueueing in broker."""
+    if not plaintext:
+        return ""
+    key = derive_subkey(b"agrodairy-broker-params-v1", b"celery-ephemeral-secret")
+    nonce = secrets.token_bytes(12)
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), aad)
+    return _ENC_PARAM_PREFIX + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+
+
+def decrypt_ephemeral_secret(token: str | None, aad: bytes = b"broker-param") -> str:
+    """F-13: Decrypt transient broker parameters inside worker."""
+    if not token:
+        return ""
+    if not token.startswith(_ENC_PARAM_PREFIX):
+        return token
+    raw = base64.urlsafe_b64decode(token[len(_ENC_PARAM_PREFIX):].encode("ascii"))
+    if len(raw) < 28:
+        raise ValueError("Invalid encrypted parameter payload")
+    key = derive_subkey(b"agrodairy-broker-params-v1", b"celery-ephemeral-secret")
+    return AESGCM(key).decrypt(raw[:12], raw[12:], aad).decode("utf-8")
 
 
 async def encrypt_stream_to_file(

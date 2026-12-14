@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, verify_csrf
 from app.core.config import get_settings
+from app.core.crypto import encrypt_ephemeral_secret
 from app.core.database import get_db
 from app.core.rate_limit import check_and_set_tool_cooldown
 from app.core.runtime_config import get_runtime_settings
@@ -977,8 +978,8 @@ async def tool_protect(
         allow_encrypted=False,
         output_name=f"{stem}_protected.pdf",
         params={
-            "user_password": user_password,
-            "owner_password": owner_password,
+            "user_password": encrypt_ephemeral_secret(user_password, b"pdf-protect-user"),
+            "owner_password": encrypt_ephemeral_secret(owner_password, b"pdf-protect-owner") if owner_password else None,
             "allow_print": allow_print,
             "allow_copy": allow_copy,
         },
@@ -1005,7 +1006,7 @@ async def tool_unlock(
         input_kind="pdf",
         allow_encrypted=True,
         output_name=f"{stem}_unlocked.pdf",
-        params={"password": password},
+        params={"password": encrypt_ephemeral_secret(password, b"pdf-unlock")},
         save_to_storage=save_to_storage,
     )
 

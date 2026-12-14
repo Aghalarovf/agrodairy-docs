@@ -4,6 +4,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from sqlalchemy import inspect, select, text
+from sqlalchemy.exc import IntegrityError
 
 from app.api.v1.router import api_router
 from app.core.config import get_settings
@@ -33,7 +34,10 @@ def _bootstrap_initial_admin() -> None:
             is_active=True,
         )
         db.add(admin)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
     finally:
         db.close()
 
@@ -68,16 +72,24 @@ def _ensure_document_save_column() -> None:
 
 
 def _init_database() -> None:
-    # Serialize schema creation across multi-worker startup using a PostgreSQL advisory lock.
+    # Serialize schema creation, column migrations, and initial admin bootstrap across multi-worker startup.
     if engine.dialect.name == "postgresql":
-        with engine.begin() as conn:
-            conn.execute(text("SELECT pg_advisory_xact_lock(724910381)"))
-            Base.metadata.create_all(bind=conn)
+        with engine.connect() as lock_conn:
+            lock_conn.execute(text("SELECT pg_advisory_lock(724910381)"))
+            lock_conn.commit()
+            try:
+                Base.metadata.create_all(bind=engine)
+                _ensure_user_transfer_codes()
+                _ensure_document_save_column()
+                _bootstrap_initial_admin()
+            finally:
+                lock_conn.execute(text("SELECT pg_advisory_unlock(724910381)"))
+                lock_conn.commit()
     else:
         Base.metadata.create_all(bind=engine)
-    _ensure_user_transfer_codes()
-    _ensure_document_save_column()
-    _bootstrap_initial_admin()
+        _ensure_user_transfer_codes()
+        _ensure_document_save_column()
+        _bootstrap_initial_admin()
 
 
 @asynccontextmanager

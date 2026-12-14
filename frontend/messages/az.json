@@ -27,7 +27,7 @@
     "submitting": "Yoxlanılır...",
     "error": "İstifadəçi adı və ya şifrə yanlışdır",
     "or": "və ya",
-    "microsoftSso": "Microsoft korporativ hesabı ilə daxil ol",
+    "microsoftSso": "Microsoft hesabı ilə daxil ol",
     "ssoErrorDisabled": "Hesabınız deaktiv edilib. Sistem administratoru ilə əlaqə saxlayın.",
     "ssoErrorDomain": "Bu korporativ e-poçt domeni üçün girişə icazə verilmir.",
     "ssoErrorCancelled": "Microsoft girişi ləğv edildi.",

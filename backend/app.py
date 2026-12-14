@@ -89,13 +89,13 @@ QUEUE_BACKEND=celery
 # --- Active Directory ---
 AUTH_MODE=ad_with_fallback
 AD_ENABLED=false
-AD_SERVER_URI=ldaps://ad.agrodairy.local:636
+AD_SERVER_URI=
 AD_USE_TLS=true
 AD_CA_CERT_PATH=
-AD_DOMAIN=AGRODAIRY
-AD_BASE_DN=DC=agrodairy,DC=local
+AD_DOMAIN=
+AD_BASE_DN=
 AD_USER_SEARCH_FILTER=(sAMAccountName={{username}})
-AD_ADMIN_GROUP_DN=CN=PDFStudio-Admins,OU=Groups,DC=agrodairy,DC=local
+AD_ADMIN_GROUP_DN=
 AD_TIMEOUT_SECONDS=5
 
 # --- Limits, Concurrency & Retention ---

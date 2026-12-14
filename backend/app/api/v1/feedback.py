@@ -1,14 +1,16 @@
 from datetime import UTC, datetime
+import math
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, require_admin, verify_csrf
 from app.core.audit_logger import get_audit_logger
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.rate_limit import check_and_set_tool_cooldown
 from app.core.runtime_config import get_feedback_email, update_feedback_email
 from app.models.feedback import (
     FeedbackCategory,
@@ -27,6 +29,9 @@ from app.schemas.feedback import (
 )
 
 router = APIRouter(prefix="/feedback", tags=["feedback"])
+
+_FEEDBACK_COOLDOWN_SECONDS = 5.0
+_MAX_OPEN_TICKETS_PER_USER = 25
 
 
 def _to_ticket_out(db: Session, ticket: FeedbackTicket, author: User | None = None) -> FeedbackTicketOut:
@@ -106,6 +111,32 @@ def create_feedback_ticket(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FeedbackTicketOut:
+    if get_settings().environment != "test":
+        allowed, retry_after = check_and_set_tool_cooldown(f"feedback:{current_user.id}", _FEEDBACK_COOLDOWN_SECONDS)
+        if not allowed:
+            wait_sec = max(1, math.ceil(retry_after))
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Please wait {wait_sec}s before submitting another ticket",
+                headers={"Retry-After": str(wait_sec)},
+            )
+
+    if current_user.role != UserRole.ADMIN:
+        open_by_user = int(
+            db.scalar(
+                select(func.count(FeedbackTicket.id)).where(
+                    FeedbackTicket.author_id == current_user.id,
+                    FeedbackTicket.status.in_((FeedbackStatus.OPEN, FeedbackStatus.IN_PROGRESS)),
+                )
+            )
+            or 0
+        )
+        if open_by_user >= _MAX_OPEN_TICKETS_PER_USER:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Maximum open feedback tickets reached ({_MAX_OPEN_TICKETS_PER_USER})",
+            )
+
     clean_subject = payload.subject.strip()
     clean_message = payload.message.strip()
     if len(clean_subject) < 3:
@@ -166,22 +197,27 @@ def list_feedback_tickets(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> FeedbackTicketListResponse:
-    base_stmt = select(FeedbackTicket)
-    if current_user.role != UserRole.ADMIN or scope == "mine":
-        base_stmt = base_stmt.where(FeedbackTicket.author_id == current_user.id)
+    only_mine = current_user.role != UserRole.ADMIN or scope == "mine"
 
-    all_scoped = list(db.scalars(base_stmt.order_by(FeedbackTicket.created_at.desc())))
-    total_count = len(all_scoped)
-    open_count = sum(1 for t in all_scoped if t.status == FeedbackStatus.OPEN)
-    in_progress_count = sum(1 for t in all_scoped if t.status == FeedbackStatus.IN_PROGRESS)
-    resolved_count = sum(1 for t in all_scoped if t.status in (FeedbackStatus.RESOLVED, FeedbackStatus.CLOSED))
+    counts_stmt = select(FeedbackTicket.status, func.count(FeedbackTicket.id)).group_by(FeedbackTicket.status)
+    if only_mine:
+        counts_stmt = counts_stmt.where(FeedbackTicket.author_id == current_user.id)
+    counts_by_status = {st: int(cnt) for st, cnt in db.execute(counts_stmt).all()}
 
-    filtered = [
-        t
-        for t in all_scoped
-        if (status_filter is None or t.status == status_filter)
-        and (category is None or t.category == category)
-    ][:200]
+    total_count = sum(counts_by_status.values())
+    open_count = counts_by_status.get(FeedbackStatus.OPEN, 0)
+    in_progress_count = counts_by_status.get(FeedbackStatus.IN_PROGRESS, 0)
+    resolved_count = counts_by_status.get(FeedbackStatus.RESOLVED, 0) + counts_by_status.get(FeedbackStatus.CLOSED, 0)
+
+    items_stmt = select(FeedbackTicket)
+    if only_mine:
+        items_stmt = items_stmt.where(FeedbackTicket.author_id == current_user.id)
+    if status_filter is not None:
+        items_stmt = items_stmt.where(FeedbackTicket.status == status_filter)
+    if category is not None:
+        items_stmt = items_stmt.where(FeedbackTicket.category == category)
+
+    filtered = list(db.scalars(items_stmt.order_by(FeedbackTicket.created_at.desc()).limit(200)))
 
     author_ids = {t.author_id for t in filtered}
     authors = {u.id: u for u in db.scalars(select(User).where(User.id.in_(author_ids)))} if author_ids else {}

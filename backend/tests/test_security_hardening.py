@@ -462,3 +462,146 @@ def test_f24_office_rejects_vba_macros(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="(?i)macro"):
         validate_office_file(macro_docx)
+
+
+def test_h1_sanitizer_blocks_xml_dtd_entity_in_docx(tmp_path: Path) -> None:
+    """HIGH-1: Sanitizer must reject DTD/entity declarations inside Office XML parts."""
+    evil_docx = tmp_path / "xxe_settings.docx"
+    dst = tmp_path / "clean.docx"
+    with zipfile.ZipFile(evil_docx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr(
+            "word/settings.xml",
+            '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "boom">]><settings>&xxe;</settings>',
+        )
+
+    with pytest.raises(ValueError, match="(?i)unsafe|dtd|entity"):
+        sanitize_file_metadata(evil_docx, dst)
+
+
+def test_m1_office_blocks_external_autofetch_and_file_uri_allows_normal_hyperlink(tmp_path: Path) -> None:
+    """MEDIUM-1: Block external auto-fetched resources, file:// links, and xl/externalLinks; allow normal web hyperlinks."""
+    # 1. External image auto-fetch -> blocked
+    ext_img_docx = tmp_path / "ext_img.docx"
+    with zipfile.ZipFile(ext_img_docx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr(
+            "word/_rels/document.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" '
+            'Target="http://backend:8000/api/health" TargetMode="External"/>'
+            "</Relationships>",
+        )
+    with pytest.raises(ValueError, match="(?i)external"):
+        validate_office_file(ext_img_docx)
+
+    # 2. Local file:// URI -> blocked
+    file_uri_docx = tmp_path / "file_uri.docx"
+    with zipfile.ZipFile(file_uri_docx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr(
+            "word/_rels/document.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            'Target="file:///etc/passwd" TargetMode="External"/>'
+            "</Relationships>",
+        )
+    with pytest.raises(ValueError, match="(?i)unsafe|external"):
+        validate_office_file(file_uri_docx)
+
+    # 3. xl/externalLinks -> blocked
+    ext_xlsx = tmp_path / "ext_links.xlsx"
+    with zipfile.ZipFile(ext_xlsx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("xl/workbook.xml", "<workbook/>")
+        zf.writestr("xl/externalLinks/externalLink1.xml", "<externalLink/>")
+    with pytest.raises(ValueError, match="(?i)external"):
+        validate_office_file(ext_xlsx)
+
+    # 4. Normal clickable HTTPS hyperlink -> allowed
+    safe_docx = tmp_path / "normal_link.docx"
+    with zipfile.ZipFile(safe_docx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("word/document.xml", "<w:document/>")
+        zf.writestr(
+            "word/_rels/document.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" '
+            'Target="https://agrodairy.az" TargetMode="External"/>'
+            "</Relationships>",
+        )
+    assert validate_office_file(safe_docx) == ".docx"
+
+
+def test_m2_tool_cooldown_fails_closed_on_valkey_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MEDIUM-2: Tool cooldown must fall back to local memory rather than failing open when Valkey errors."""
+    from app.core import rate_limit
+
+    rate_limit.reset_tool_cooldowns()
+    monkeypatch.setattr(rate_limit, "_use_memory_rl", lambda: False)
+
+    def _broken_valkey():
+        raise ConnectionError("Valkey unreachable")
+
+    monkeypatch.setattr(rate_limit, "get_valkey", _broken_valkey)
+
+    ok1, _ = rate_limit.check_and_set_tool_cooldown("user-failclosed-test", 5.0)
+    ok2, wait = rate_limit.check_and_set_tool_cooldown("user-failclosed-test", 5.0)
+    assert ok1 is True
+    assert ok2 is False
+    assert wait > 0
+
+
+def test_h2_direct_transfer_quota_and_editor_session_cap(tmp_path: Path) -> None:
+    """HIGH-2: Cap active outgoing direct transfer requests and prune excess per-user editor sessions."""
+    with TestClient(create_app()) as client:
+        _ensure_local_user("quota_sender", "QuotaPass!2026", UserRole.USER)
+        _ensure_local_user("quota_recv", "QuotaPass!2026", UserRole.USER)
+        db = SessionLocal()
+        try:
+            recv = db.query(User).filter(User.username == "quota_recv").first()
+            assert recv and recv.transfer_code
+            recv_code = recv.transfer_code
+        finally:
+            db.close()
+
+        csrf = _login(client, "quota_sender", "QuotaPass!2026")
+        me = client.get("/api/v1/auth/me").json()
+
+        # Up to 10 active outgoing direct requests allowed; 11th rejected with 429
+        for i in range(10):
+            r = client.post(
+                "/api/v1/transfers/direct/request",
+                headers={"X-CSRF-Token": csrf},
+                json={"recipient_code": recv_code, "filename": f"doc_{i}.pdf", "size_bytes": 128},
+            )
+            assert r.status_code == 201, r.text
+        r_over = client.post(
+            "/api/v1/transfers/direct/request",
+            headers={"X-CSRF-Token": csrf},
+            json={"recipient_code": recv_code, "filename": "doc_overflow.pdf", "size_bytes": 128},
+        )
+        assert r_over.status_code == 429
+
+        # Editor sessions capped at 5 per user on disk
+        sample_pdf = tmp_path / "ed.pdf"
+        doc = pymupdf.open()
+        doc.new_page(width=200, height=200)
+        doc.save(sample_pdf)
+        doc.close()
+        raw_pdf = sample_pdf.read_bytes()
+
+        for _ in range(7):
+            r_ed = client.post(
+                "/api/v1/tools/editor/session",
+                headers={"X-CSRF-Token": csrf},
+                files={"file": ("ed.pdf", raw_pdf, "application/pdf")},
+            )
+            assert r_ed.status_code == 200
+
+        uploads_dir = get_settings().uploads_dir
+        user_sessions = [p for p in uploads_dir.iterdir() if p.is_dir() and p.name.startswith(f"editor_{me['id']}_")]
+        assert len(user_sessions) <= 5

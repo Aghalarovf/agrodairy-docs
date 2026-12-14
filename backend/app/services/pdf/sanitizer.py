@@ -1,6 +1,10 @@
 from pathlib import Path
-import xml.etree.ElementTree as ET
 import zipfile
+
+try:
+    from defusedxml import ElementTree as ET
+except ImportError:
+    import xml.etree.ElementTree as ET
 
 from PIL import Image, ImageOps
 import pikepdf
@@ -165,7 +169,15 @@ def _sanitize_office(input_path: Path, output_path: Path, strip_comments: bool) 
     return final_path, _OFFICE_MIME[ext], None
 
 
+_MAX_SETTINGS_XML_BYTES = 5 * 1024 * 1024
+
+
 def _strip_xml_tags(raw: bytes, local_names: set[str]) -> bytes:
+    if len(raw) > _MAX_SETTINGS_XML_BYTES:
+        raise ValueError("Office XML part exceeds safe size limit")
+    upper = raw.upper()
+    if b"<!ENTITY" in upper or b"<!DOCTYPE" in upper:
+        raise ValueError("Unsafe XML DTD/entity declaration blocked")
     try:
         root = ET.fromstring(raw)
         for parent in root.iter():
@@ -174,6 +186,8 @@ def _strip_xml_tags(raw: bytes, local_names: set[str]) -> bytes:
                 if tag in local_names:
                     parent.remove(child)
         return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    except ValueError as exc:
+        raise ValueError(f"Unsafe Office XML content: {exc}") from exc
     except Exception:
         return raw
 

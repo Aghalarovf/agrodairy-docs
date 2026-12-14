@@ -6,7 +6,7 @@ import uuid
 from fastapi import APIRouter, Cookie, Depends, File, Form, Header, HTTPException, Request, UploadFile, status
 from fastapi.responses import StreamingResponse
 import jwt
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_client_ip, get_current_user, verify_csrf
@@ -23,6 +23,8 @@ from app.utils.files import content_disposition_header, sanitize_display_filenam
 from app.utils.storage import resolve_transfer_path
 
 router = APIRouter(prefix="/transfers", tags=["transfers"])
+
+_MAX_ACTIVE_TRANSFERS_PER_USER = 20
 
 
 def _to_transfer_out(t: FileTransfer) -> TransferOut:
@@ -79,6 +81,24 @@ async def create_transfer(
     db: Session = Depends(get_db),
 ) -> TransferCreatedResponse:
     runtime = get_runtime_settings(db)
+    now_check = datetime.now(UTC)
+    active_count = int(
+        db.scalar(
+            select(func.count(FileTransfer.id)).where(
+                FileTransfer.owner_id == current_user.id,
+                FileTransfer.is_revoked.is_(False),
+                FileTransfer.expires_at >= now_check,
+                FileTransfer.download_count < FileTransfer.max_downloads,
+            )
+        )
+        or 0
+    )
+    if active_count >= _MAX_ACTIVE_TRANSFERS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Maximum active transfers limit reached ({_MAX_ACTIVE_TRANSFERS_PER_USER}). Revoke an existing transfer first.",
+        )
+
     if expires_hours < 1 or expires_hours > runtime.max_transfer_hours:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

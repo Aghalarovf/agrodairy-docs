@@ -41,6 +41,8 @@ router = APIRouter(prefix="/tools", tags=["tools"], dependencies=[Depends(verify
 
 InputKind = Literal["pdf", "image", "office", "ocr", "sanitize"]
 _TOOL_COOLDOWN_SECONDS = 3.0
+_PREVIEW_COOLDOWN_SECONDS = 1.0
+_MAX_EDITOR_SESSIONS_PER_USER = 5
 _OFFICE_PREVIEW_CACHE_MAX = 16
 _OFFICE_PREVIEW_CACHE: OrderedDict[str, bytes] = OrderedDict()
 _OFFICE_PREVIEW_CACHE_LOCK = threading.Lock()
@@ -73,6 +75,38 @@ def _enforce_tool_cooldown(user_id: str) -> None:
             detail=f"Please wait {wait_sec}s before starting another job",
             headers={"Retry-After": str(wait_sec)},
         )
+
+
+def _enforce_preview_cooldown(user_id: str, scope: str) -> None:
+    if get_settings().environment == "test":
+        return
+    allowed, retry_after = check_and_set_tool_cooldown(f"{scope}:{user_id}", _PREVIEW_COOLDOWN_SECONDS)
+    if not allowed:
+        wait_sec = max(1, math.ceil(retry_after))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Too many preview requests; please wait {wait_sec}s",
+            headers={"Retry-After": str(wait_sec)},
+        )
+
+
+def _prune_excess_editor_sessions(user_id: str) -> None:
+    """Keep at most (_MAX_EDITOR_SESSIONS_PER_USER - 1) prior sessions per user to bound disk usage."""
+    uploads_dir = get_settings().uploads_dir
+    if not uploads_dir.exists():
+        return
+    prefix = f"editor_{user_id}_"
+    existing: list[tuple[float, str]] = []
+    for item in uploads_dir.iterdir():
+        try:
+            if item.is_dir() and item.name.startswith(prefix):
+                existing.append((item.stat().st_mtime, item.name))
+        except OSError:
+            pass
+    existing.sort(key=lambda pair: pair[0])
+    while len(existing) >= _MAX_EDITOR_SESSIONS_PER_USER:
+        _, oldest_key = existing.pop(0)
+        cleanup_job_workdir(oldest_key)
 
 
 def _resolve_upload_ext(filename: str | None, input_kind: InputKind) -> str:
@@ -413,7 +447,7 @@ async def preview_staged_file(
     pdf_password: str = Form(default=""),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    _ = current_user
+    _enforce_preview_cooldown(current_user.id, "preview_staged")
     runtime = get_runtime_settings()
     raw = await file.read(runtime.max_upload_bytes + 1)
     if not raw:
@@ -501,6 +535,8 @@ async def create_editor_session(
     pdf_password: str = Form(default=""),
     current_user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
+    _enforce_preview_cooldown(current_user.id, "editor_session")
+    _prune_excess_editor_sessions(current_user.id)
     runtime = get_runtime_settings()
     session_id = uuid.uuid4().hex
     folder_key = f"editor_{current_user.id}_{session_id}"

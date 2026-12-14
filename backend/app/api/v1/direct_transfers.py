@@ -31,6 +31,7 @@ from app.utils.storage import resolve_transfer_path
 router = APIRouter(prefix="/transfers/direct", tags=["direct-transfers"])
 
 _DIGITS_RE = re.compile(r"\D+")
+_MAX_ACTIVE_DIRECT_OUTGOING_PER_USER = 10
 _ACTIVE_STATUSES = (
     DirectTransferStatus.PENDING_APPROVAL,
     DirectTransferStatus.ACCEPTED,
@@ -237,6 +238,22 @@ def create_direct_request(
     # Security (F-09): Do NOT reset rate-limit failures on a valid code lookup,
     # otherwise an attacker can reset their counter after every 4 guesses using a known code.
     now = datetime.now(UTC)
+    active_outgoing = int(
+        db.scalar(
+            select(func.count(DirectTransfer.id)).where(
+                DirectTransfer.sender_id == current_user.id,
+                DirectTransfer.status.in_(_ACTIVE_STATUSES),
+                DirectTransfer.expires_at >= now,
+            )
+        )
+        or 0
+    )
+    if active_outgoing >= _MAX_ACTIVE_DIRECT_OUTGOING_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=f"Maximum active outgoing direct transfers reached ({_MAX_ACTIVE_DIRECT_OUTGOING_PER_USER})",
+        )
+
     item = DirectTransfer(
         sender_id=current_user.id,
         recipient_id=recipient.id,

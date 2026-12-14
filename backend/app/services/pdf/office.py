@@ -27,6 +27,20 @@ OFFICE_MARKERS: dict[str, str] = {
     ".pptx": "ppt/presentation.xml",
 }
 _MAX_UNCOMPRESSED_OFFICE_BYTES = 250 * 1024 * 1024
+_MAX_OFFICE_ZIP_ENTRIES = 2000
+_MAX_RELS_XML_BYTES = 2 * 1024 * 1024
+_AUTO_FETCH_REL_SUFFIXES = (
+    "/image",
+    "/attachedtemplate",
+    "/externallinkpath",
+    "/oleobject",
+    "/subdocument",
+    "/frame",
+    "/audio",
+    "/video",
+    "/control",
+)
+_UNSAFE_EXTERNAL_PREFIXES = ("file:", "smb:", "ftp:", "javascript:", "data:", "\\\\")
 _WIN_COM_LOCK = threading.Lock()
 
 
@@ -104,6 +118,37 @@ try {{
     return output_path.exists() and output_path.stat().st_size > 0
 
 
+def _validate_ooxml_relationships(zf: zipfile.ZipFile, names: set[str]) -> None:
+    """Reject external auto-fetched resources, local file/UNC links, and DTD/XXE payloads in .rels files."""
+    for name in names:
+        lower = name.lower()
+        if not lower.endswith(".rels"):
+            continue
+        info = zf.getinfo(name)
+        if info.file_size > _MAX_RELS_XML_BYTES:
+            raise ValueError("Office relationship metadata exceeds safe size limit")
+        raw = zf.read(name)
+        if b"<!ENTITY" in raw.upper() or b"<!DOCTYPE" in raw.upper():
+            raise ValueError("Unsafe XML DTD declaration inside Office archive")
+        try:
+            root = ET.fromstring(raw)
+        except Exception as exc:
+            raise ValueError("Malformed Office relationship XML") from exc
+        for elem in root.iter():
+            if not elem.tag.endswith("Relationship"):
+                continue
+            target_mode = (elem.attrib.get("TargetMode") or "").strip().lower()
+            target = (elem.attrib.get("Target") or "").strip()
+            rel_type = (elem.attrib.get("Type") or "").strip().lower()
+            if not target:
+                continue
+            target_lower = target.lower()
+            if any(target_lower.startswith(pref) for pref in _UNSAFE_EXTERNAL_PREFIXES):
+                raise ValueError("Office file contains unsafe external resource link")
+            if target_mode == "external" and any(rel_type.endswith(suf) for suf in _AUTO_FETCH_REL_SUFFIXES):
+                raise ValueError("Office file contains disallowed external auto-fetched resource")
+
+
 def validate_office_file(path: Path) -> str:
     ext = path.suffix.lower()
     marker = OFFICE_MARKERS.get(ext)
@@ -116,15 +161,23 @@ def validate_office_file(path: Path) -> str:
 
     try:
         with zipfile.ZipFile(path, "r") as zf:
-            names = set(zf.namelist())
+            infos = zf.infolist()
+            if len(infos) > _MAX_OFFICE_ZIP_ENTRIES:
+                raise ValueError("Office archive exceeds maximum entry count")
+            names = {info.filename for info in infos}
             if marker not in names:
                 raise ValueError(f"File does not match expected {ext} structure")
-            # F-24: Reject macro-enabled OOXML payloads disguised with standard extensions.
-            if any(n.lower().endswith("vbaproject.bin") for n in names):
-                raise ValueError("Macro-enabled Office files are not allowed")
-            total_uncompressed = sum(info.file_size for info in zf.infolist())
+            # F-24: Reject macro-enabled OOXML payloads, ActiveX controls, and external link tables.
+            for n in names:
+                nl = n.lower()
+                if nl.endswith("vbaproject.bin"):
+                    raise ValueError("Macro-enabled Office files are not allowed")
+                if nl.startswith("xl/externallinks/") or "/activex/" in nl or nl.startswith("word/activex/"):
+                    raise ValueError("Office files with external links or ActiveX controls are not allowed")
+            total_uncompressed = sum(info.file_size for info in infos)
             if total_uncompressed > _MAX_UNCOMPRESSED_OFFICE_BYTES:
                 raise ValueError("Office archive exceeds safe decompression limit")
+            _validate_ooxml_relationships(zf, names)
     except zipfile.BadZipFile as exc:
         raise ValueError("Corrupted Office file") from exc
 

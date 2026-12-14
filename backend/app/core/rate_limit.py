@@ -98,24 +98,28 @@ def reset_login_failures(identifier: str) -> None:
         pass
 
 
+def _check_mem_tool_cooldown(user_id: str, cooldown_seconds: float) -> tuple[bool, float]:
+    now = time.monotonic()
+    with _mem_lock:
+        expires_at = _mem_tool_cooldowns.get(user_id, 0.0)
+        if expires_at > now:
+            return False, max(0.1, expires_at - now)
+        _mem_tool_cooldowns[user_id] = now + cooldown_seconds
+        # Periodically prune stale entries so memory stays bounded.
+        if len(_mem_tool_cooldowns) > 2000:
+            stale = [k for k, exp in _mem_tool_cooldowns.items() if exp <= now]
+            for k in stale:
+                _mem_tool_cooldowns.pop(k, None)
+    return True, 0.0
+
+
 def check_and_set_tool_cooldown(user_id: str, cooldown_seconds: float = 3.0) -> tuple[bool, float]:
     """Atomically enforce a per-user cooldown between tool processing submissions."""
     if cooldown_seconds <= 0:
         return True, 0.0
 
     if _use_memory_rl():
-        now = time.monotonic()
-        with _mem_lock:
-            expires_at = _mem_tool_cooldowns.get(user_id, 0.0)
-            if expires_at > now:
-                return False, max(0.1, expires_at - now)
-            _mem_tool_cooldowns[user_id] = now + cooldown_seconds
-            # Periodically prune stale entries so memory stays bounded.
-            if len(_mem_tool_cooldowns) > 2000:
-                stale = [k for k, exp in _mem_tool_cooldowns.items() if exp <= now]
-                for k in stale:
-                    _mem_tool_cooldowns.pop(k, None)
-        return True, 0.0
+        return _check_mem_tool_cooldown(user_id, cooldown_seconds)
 
     key = f"rl:tool_cooldown:{user_id}"
     ttl_ms = max(100, int(cooldown_seconds * 1000))
@@ -127,7 +131,8 @@ def check_and_set_tool_cooldown(user_id: str, cooldown_seconds: float = 3.0) -> 
         remaining_ms = int(client.pttl(key))
         return False, max(0.1, remaining_ms / 1000.0) if remaining_ms > 0 else cooldown_seconds
     except Exception:
-        return True, 0.0
+        # Fail closed to local in-memory cooldown instead of failing open on Valkey error.
+        return _check_mem_tool_cooldown(user_id, cooldown_seconds)
 
 
 def reset_tool_cooldowns() -> None:
